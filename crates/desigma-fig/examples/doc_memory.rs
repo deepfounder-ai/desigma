@@ -14,7 +14,7 @@
 
 use desigma_doc::*;
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::io::{BufWriter, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
@@ -146,13 +146,16 @@ fn main() {
         }
     };
 
-    let bytes = phase("read", || std::fs::read(&path).expect("read file"));
-    println!("file       {:.1} MB", mb(bytes.len()));
+    let is_fig = path.ends_with(".fig");
+    let bytes = is_fig.then(|| phase("read", || std::fs::read(&path).expect("read file")));
+    let size = bytes.as_ref().map_or_else(|| std::fs::metadata(&path).map(|m| m.len() as usize).unwrap_or(0), Vec::len);
+    println!("file       {:.1} MB", mb(size));
     let doc = phase("open", || {
-        if path.ends_with(".fig") {
-            desigma_fig::import_fig(&bytes).expect("import .fig")
+        if let Some(bytes) = &bytes {
+            desigma_fig::import_fig(bytes).expect("import .fig")
         } else {
-            Document::from_json(std::str::from_utf8(&bytes).expect("utf-8")).expect("parse")
+            let file = std::fs::File::open(&path).expect("open file");
+            Document::from_json_reader(BufReader::new(file)).expect("parse")
         }
     });
     drop(bytes);
@@ -193,8 +196,8 @@ fn main() {
     println!("saved      {:.1} MB", mb(size as usize));
     drop(doc);
     let back = phase("reload", || {
-        let text = std::fs::read_to_string(&out).expect("read saved file");
-        Document::from_json(&text).expect("reparse")
+        let file = std::fs::File::open(&out).expect("read saved file");
+        Document::from_json_reader(BufReader::new(file)).expect("reparse")
     });
     let _ = std::fs::remove_file(&out);
     println!("reloaded {} nodes; heap {:.1} MB", back.nodes.len(), mb(LIVE.load(Relaxed)));

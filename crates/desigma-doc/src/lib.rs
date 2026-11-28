@@ -388,6 +388,15 @@ impl Document {
         Ok(doc)
     }
 
+    /// Parses a native document from a stream without reading the whole file
+    /// into a string first.
+    pub fn from_json_reader(reader: impl std::io::Read) -> serde_json::Result<Self> {
+        let mut doc: Self = serde_json::from_reader(reader)?;
+        doc.migrate_text();
+        doc.normalize_motion();
+        Ok(doc)
+    }
+
     /// Restores animation invariants (sorted unique keyframes, valid clips) of every node, e.g.
     /// after loading a hand-edited file.
     pub fn normalize_motion(&mut self) {
@@ -517,6 +526,19 @@ mod tests {
         assert!(pretty.contains('\n'));
         assert_eq!(Document::from_json(&compact).unwrap().to_json().unwrap(), compact);
         assert_eq!(Document::from_json(&pretty).unwrap().to_json().unwrap(), compact);
+        let mut cursor = std::io::Cursor::new(compact.as_bytes());
+        assert_eq!(Document::from_json_reader(&mut cursor).unwrap().to_json().unwrap(), compact);
+        struct Chunks<'a>(&'a [u8]);
+        impl std::io::Read for Chunks<'_> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.len().min(out.len()).min(7);
+                out[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let mut chunks = Chunks(compact.as_bytes());
+        assert_eq!(Document::from_json_reader(&mut chunks).unwrap().to_json().unwrap(), compact);
     }
 
     #[test]

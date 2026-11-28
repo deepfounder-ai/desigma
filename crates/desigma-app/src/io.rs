@@ -1,7 +1,7 @@
 //! Opening and saving documents.
 
 use desigma_doc::{Document, Vec2};
-use std::io::{BufWriter, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 pub const NATIVE_EXT: &str = "desigma";
@@ -62,8 +62,8 @@ fn load_unguarded(path: &Path) -> Result<(Document, Vec<String>), String> {
             doc
         }
         _ => {
-            let text = std::fs::read_to_string(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-            Document::from_json(&text).map_err(|e| format!("Invalid desigma file: {e}"))?
+            let file = std::fs::File::open(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+            Document::from_json_reader(BufReader::new(file)).map_err(|e| format!("Invalid desigma file: {e}"))?
         }
     };
     if doc.name.is_empty() {

@@ -11,6 +11,7 @@
 use crate::{new_id, Library, LibraryError, Result};
 use desigma_doc::{Document, DocumentKind, Vec2};
 use serde::{Deserialize, Serialize};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -111,13 +112,27 @@ fn write_lock() -> MutexGuard<'static, ()> {
 /// Writes `bytes` to `path` via a temporary file in the same directory, so a
 /// crash mid-write never leaves a truncated file behind.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_with(path, |writer| writer.write_all(bytes))
+}
+
+/// Like [`write_atomic`], but streams through a writer so large documents do
+/// not need a full byte buffer.
+pub fn write_atomic_with(path: &Path, write: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    let res = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path));
+    let res = (|| -> std::io::Result<()> {
+        let file = std::fs::File::create(&tmp)?;
+        let mut writer = BufWriter::new(file);
+        write(&mut writer)?;
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        drop(writer);
+        std::fs::rename(&tmp, path)
+    })();
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -151,7 +166,10 @@ pub fn load_external(path: &Path) -> Result<Document> {
                 Err(fig) => Document::from_json(&text).map_err(|e| invalid(format!("Not a Figma REST file ({fig}) nor a desigma file ({e})")))?,
             }
         }
-        _ => Document::from_json(&std::fs::read_to_string(path)?).map_err(|e| invalid(format!("Invalid desigma file: {e}")))?,
+        _ => {
+            let file = std::fs::File::open(path)?;
+            Document::from_json_reader(BufReader::new(file)).map_err(|e| invalid(format!("Invalid desigma file: {e}")))?
+        }
     };
     if doc.name.is_empty() {
         doc.name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
@@ -370,7 +388,8 @@ impl Library {
             starred: false,
             thumbnail: None,
         };
-        write_atomic(&self.file_path(project, &entry.id), doc.to_json()?.as_bytes())?;
+        let path = self.file_path(project, &entry.id);
+        write_atomic_with(&path, |writer| doc.write_json(writer).map_err(std::io::Error::other))?;
         m.files.push(entry.clone());
         m.project.modified = now;
         self.save_manifest(&m)?;
@@ -379,7 +398,20 @@ impl Library {
 
     /// Overwrites the file's contents atomically and bumps its modified time.
     pub fn save_file(&self, id: &str, doc: &Document) -> Result<()> {
-        self.save_file_json(id, &doc.to_json()?)
+        self.save_file_doc(id, doc)
+    }
+
+    /// [`Self::save_file`] streaming the document to disk without a full JSON
+    /// string.
+    pub fn save_file_doc(&self, id: &str, doc: &Document) -> Result<()> {
+        let _guard = write_lock();
+        let (mut m, i) = self.find_file(id)?;
+        let path = self.file_path(&m.project.id, id);
+        write_atomic_with(&path, |writer| doc.write_json(writer).map_err(std::io::Error::other))?;
+        let now = now_ms();
+        m.files[i].modified = now;
+        m.project.modified = now;
+        self.save_manifest(&m)
     }
 
     /// [`Self::save_file`] with the document already serialized by [`Document::to_json`].
@@ -409,8 +441,8 @@ impl Library {
 
     pub fn load_file(&self, id: &str) -> Result<Document> {
         let (m, _) = self.find_file(id)?;
-        let text = std::fs::read_to_string(self.file_path(&m.project.id, id))?;
-        Ok(Document::from_json(&text)?)
+        let file = std::fs::File::open(self.file_path(&m.project.id, id))?;
+        Ok(Document::from_json_reader(BufReader::new(file))?)
     }
 
     fn update_file(&self, id: &str, f: impl FnOnce(&mut FileEntry)) -> Result<()> {
