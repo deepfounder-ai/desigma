@@ -1,9 +1,9 @@
 //! Typed, local document operations shared by the MCP transport and future bridges.
 use base64::Engine as _;
 use desigma_doc::{
-    AddVariantMode, AutoLayout, Color, Command, Document, Effect, History, ImageScaleMode, LayoutAlign, LayoutDirection, LineHeight, Node, NodeId, NodeKind,
-    OverrideField, Paint, PaintKind, PropKind, PropValue, Rect, Sizing, Style, StyleMeta, StyleProperty, TextAlignH, TextAlignV, TextAutoResize, TextStyle,
-    VariableKind, VariableStore, VariableValue, Vec2,
+    variant_set, AddVariantMode, AutoLayout, Color, Command, Document, Effect, History, ImageScaleMode, LayoutAlign, LayoutDirection, LineHeight, Node, NodeId,
+    NodeKind, OverrideField, Paint, PaintKind, PropKind, PropValue, Rect, Sizing, Style, StyleMeta, StyleProperty, TextAlignH, TextAlignV, TextAutoResize,
+    TextStyle, VariableKind, VariableStore, VariableValue, Vec2,
 };
 use desigma_svg::ImportOptions;
 use serde::{de::DeserializeOwned, Deserialize};
@@ -423,7 +423,7 @@ pub fn call<H: Host>(host: &mut H, name: &str, args: Value) -> Result<Value, Str
                 if n.component.source.is_some() {
                     return Err(format!("node {id} is a mirrored layer inside an instance"));
                 }
-                if n.parent.is_some_and(|p| matches!(host.doc().get(p).map(|p| &p.kind), Some(NodeKind::ComponentSet(_)))) {
+                if variant_set(host.doc(), NodeId(*id)).is_some() {
                     return Err(format!("node {id} is already a variant of a component set"));
                 }
             }

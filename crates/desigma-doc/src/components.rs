@@ -1119,7 +1119,7 @@ pub fn combine_as_variants_with_name(doc: &mut Document, components: &[NodeId], 
         .iter()
         .copied()
         .filter(|c| matches!(doc.get(*c).map(|n| &n.kind), Some(NodeKind::Component(_))))
-        .filter(|c| !doc.get(*c).and_then(|n| n.parent).and_then(|p| doc.get(p)).is_some_and(|p| matches!(p.kind, NodeKind::ComponentSet(_))))
+        .filter(|c| variant_set(doc, *c).is_none())
         .collect();
     let Some(&first) = comps.first() else { return nothing() };
     let Some(parent) = doc.get(first).and_then(|n| n.parent) else { return nothing() };
@@ -1297,8 +1297,10 @@ pub fn add_variant(doc: &mut Document, set: NodeId, source: NodeId, mode: AddVar
         return Err(component_error("source must be a main component, not a mirrored layer"));
     }
     if mode == AddVariantMode::Move {
-        let Some(parent) = source_node.parent else { return Err(component_error("source has no parent")) };
-        if doc.get(parent).is_some_and(|node| matches!(node.kind, NodeKind::ComponentSet(_))) {
+        if source_node.parent.is_none() {
+            return Err(component_error("source has no parent"));
+        }
+        if variant_set(doc, source).is_some() {
             return Err(component_error("moving a variant out of its component set is not supported"));
         }
         if would_nest_in_itself(doc, source, Some(set)) {
