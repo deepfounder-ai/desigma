@@ -261,6 +261,16 @@ impl App {
         if tops.is_empty() {
             return;
         }
+        // Refuse variants before creating anything: combining one would nest a
+        // set inside its own set, and the command would silently drop it.
+        for id in &tops {
+            if let Some(c) = self.component_for(*id) {
+                if variant_set(&self.doc, c).is_some() {
+                    self.show_toast("Combine standalone components, not variants", true);
+                    return;
+                }
+            }
+        }
         let mut tx = Tx::new();
         let mut comps = Vec::new();
         for id in tops {

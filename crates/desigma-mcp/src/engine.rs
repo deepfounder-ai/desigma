@@ -428,6 +428,9 @@ pub fn call<H: Host>(host: &mut H, name: &str, args: Value) -> Result<Value, Str
                 }
             }
             let ids: Vec<NodeId> = a.component_ids.iter().map(|id| NodeId(*id)).collect();
+            if ids.iter().enumerate().any(|(i, a)| ids.iter().skip(i + 1).any(|b| host.doc().is_ancestor(*a, *b) || host.doc().is_ancestor(*b, *a))) {
+                return Err("component_ids must not contain a component and one of its ancestors".into());
+            }
             let cmd = desigma_doc::combine_as_variants_with_name(host.doc_mut(), &ids, a.name.as_deref());
             if is_noop(&cmd) {
                 return Err("components could not be combined; they must be main components with a parent".into());

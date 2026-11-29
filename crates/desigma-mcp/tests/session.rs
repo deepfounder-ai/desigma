@@ -479,3 +479,16 @@ fn add_variant_trims_values_and_combine_refuses_variants() {
     let refused = s.call("desigma_combine_as_variants", json!({"component_ids":[small]})).unwrap_err();
     assert!(refused.contains("already a variant"), "{refused}");
 }
+
+#[test]
+fn combine_refuses_a_component_and_its_ancestor() {
+    let dir = Workspace::new();
+    let mut s = Session::with_discovery(&dir.0, None).unwrap();
+    let page = s.call("desigma_get_document", json!({})).unwrap()["pages"][0]["node_id"].clone();
+    let outer = s.call("desigma_create_node", json!({"parent_id":page,"kind":"frame","name":"Outer","width":200,"height":200})).unwrap()["node"]["id"].clone();
+    s.call("desigma_create_component", json!({"node_id":outer})).unwrap();
+    let inner = s.call("desigma_create_node", json!({"parent_id":outer,"kind":"frame","name":"Inner","width":50,"height":50})).unwrap()["node"]["id"].clone();
+    s.call("desigma_create_component", json!({"node_id":inner})).unwrap();
+    let refused = s.call("desigma_combine_as_variants", json!({"component_ids":[inner,outer]})).unwrap_err();
+    assert!(refused.contains("ancestors"), "{refused}");
+}

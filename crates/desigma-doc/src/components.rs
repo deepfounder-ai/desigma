@@ -623,6 +623,33 @@ fn variant_target(d: &Document, inst: &Node) -> Option<NodeId> {
         .find(|k| d.get(*k).map(|n| matches!(n.kind, NodeKind::Component(_)) && same_variant(&parse_variant_name(&n.name), &want)).unwrap_or(false))
 }
 
+/// The variant component `instance` would show after setting variant property
+/// `name` to `option`, keeping its other explicit variant values.
+fn variant_for_value(doc: &Document, instance: NodeId, name: &str, option: &str) -> Option<NodeId> {
+    let node = doc.get(instance)?;
+    let component = doc.get(instance_component(node)?)?;
+    let set = doc.get(component.parent?).filter(|p| matches!(p.kind, NodeKind::ComponentSet(_)))?;
+    let mut want = parse_variant_name(&component.name);
+    for def in &set.component.props {
+        if matches!(def.kind, PropKind::Variant { .. }) {
+            if let Some(PropValue::Variant(v)) = node.component.values.get(&def.name) {
+                match want.iter_mut().find(|(k, _)| *k == def.name) {
+                    Some(slot) => slot.1 = v.clone(),
+                    None => want.push((def.name.clone(), v.clone())),
+                }
+            }
+        }
+    }
+    match want.iter_mut().find(|(k, _)| k == name) {
+        Some(slot) => slot.1 = option.to_string(),
+        None => want.push((name.to_string(), option.to_string())),
+    }
+    set.children
+        .iter()
+        .copied()
+        .find(|k| doc.get(*k).is_some_and(|n| matches!(n.kind, NodeKind::Component(_)) && same_variant(&parse_variant_name(&n.name), &want)))
+}
+
 fn copy_overridden(from: &Node, to: &mut Node, fields: &BTreeSet<OverrideField>) {
     for f in fields {
         copy_field(*f, from, to);
@@ -958,6 +985,13 @@ pub fn set_instance_prop(doc: &mut Document, instance: NodeId, name: &str, value
             }
         }
     }
+    if let Some(PropValue::Variant(option)) = &value {
+        if let Some(target) = variant_for_value(doc, instance, name, option) {
+            if would_nest_in_itself(doc, target, doc.get(instance).and_then(|n| n.parent)) {
+                return nothing();
+            }
+        }
+    }
     let mut c = Ctx::new(doc);
     if let Some(mut n) = c.s.get(instance).cloned() {
         match value {
@@ -1054,6 +1088,13 @@ pub fn delete_prop(doc: &mut Document, owner: NodeId, name: &str) -> Command {
 pub fn bind_prop(doc: &mut Document, node: NodeId, field: OverrideField, prop: Option<&str>) -> Command {
     let mut c = Ctx::new(doc);
     let Some(mut n) = c.s.get(node).cloned() else { return nothing() };
+    // A main-component binding only makes sense on an instance root: applying
+    // it swaps that node's subtree, which would destroy an ordinary layer.
+    if let Some(p) = prop {
+        if field == OverrideField::MainComponent && (!matches!(n.kind, NodeKind::Instance { .. }) || main_binding_error(&c.s, node, p).is_some()) {
+            return nothing();
+        }
+    }
     match prop {
         Some(p) => {
             n.component.bindings.insert(field, p.to_string());
@@ -1121,6 +1162,11 @@ pub fn combine_as_variants_with_name(doc: &mut Document, components: &[NodeId], 
         .filter(|c| matches!(doc.get(*c).map(|n| &n.kind), Some(NodeKind::Component(_))))
         .filter(|c| variant_set(doc, *c).is_none())
         .collect();
+    // Combining a component with its own ancestor cannot work: the set would
+    // be inserted into the ancestor and then the ancestor moved into it.
+    if comps.iter().enumerate().any(|(i, a)| comps.iter().skip(i + 1).any(|b| doc.is_ancestor(*a, *b) || doc.is_ancestor(*b, *a))) {
+        return nothing();
+    }
     let Some(&first) = comps.first() else { return nothing() };
     let Some(parent) = doc.get(first).and_then(|n| n.parent) else { return nothing() };
     let index = doc.get(parent).and_then(|p| p.children.iter().position(|c| *c == first)).unwrap_or(0);
@@ -1595,8 +1641,10 @@ fn apply_property_default(c: &mut Ctx, owner: NodeId, name: &str, default: &Prop
                     }
                 }
                 (OverrideField::MainComponent, PropValue::Instance(component)) => {
+                    let valid = matches!(c.s.get(*component).map(|n| &n.kind), Some(NodeKind::Component(_)));
+                    let is_instance = matches!(c.s.get(id).map(|n| &n.kind), Some(NodeKind::Instance { .. }));
                     let nests = c.s.get(id).and_then(|n| n.parent).is_some_and(|parent| would_nest_in_itself(&c.s, *component, Some(parent)));
-                    if !nests {
+                    if valid && is_instance && !nests {
                         swap_main(c, id, *component);
                     }
                 }
@@ -1687,6 +1735,28 @@ pub fn delete_component_property(doc: &mut Document, owner: NodeId, name: &str) 
     Ok(delete_prop(doc, owner, name))
 }
 
+/// Why a `MainComponent` binding of `property` on `node` is unsafe, if it is.
+/// The default must still be a main component, and applying it must not put a
+/// component inside itself.
+fn main_binding_error(doc: &Document, node: NodeId, property: &str) -> Option<&'static str> {
+    let Some(component) = enclosing_component(doc, node) else {
+        return Some("property bindings must target a layer inside a main component");
+    };
+    let Some(def) = prop_defs(doc, component).into_iter().find(|def| def.name == property) else {
+        return Some("component property not found");
+    };
+    let PropValue::Instance(target) = def.default else {
+        return Some("instance-swap default must be a main component");
+    };
+    if !matches!(doc.get(target).map(|n| &n.kind), Some(NodeKind::Component(_))) {
+        return Some("instance-swap default must be a main component");
+    }
+    if doc.get(node).and_then(|n| n.parent).is_some_and(|parent| would_nest_in_itself(doc, target, Some(parent))) {
+        return Some("binding would nest the component in itself");
+    }
+    None
+}
+
 /// Binds a layer field to a component property, or unbinds it when `property`
 /// is `None`. Boolean properties drive visibility, Text drives characters, and
 /// Instance Swap drives the main component.
@@ -1697,6 +1767,9 @@ pub fn bind_component_property(doc: &mut Document, node: NodeId, field: Override
     // instance and would be overwritten on the next sync.
     if target.component.source.is_some() && instance_root_of(doc, node) != Some(node) {
         return Err(component_error("cannot bind a mirrored layer inside an instance"));
+    }
+    if property.is_some() && field == OverrideField::MainComponent && !matches!(target.kind, NodeKind::Instance { .. }) {
+        return Err(component_error("main-component bindings require an instance"));
     }
     let Some(component) = enclosing_component(doc, node) else {
         return Err(component_error("property bindings must target a layer inside a main component"));
@@ -1716,10 +1789,8 @@ pub fn bind_component_property(doc: &mut Document, node: NodeId, field: Override
             return Err(component_error("field is not compatible with the component property kind"));
         }
         if field == OverrideField::MainComponent {
-            if let PropValue::Instance(default) = &def.default {
-                if would_nest_in_itself(doc, *default, doc.get(node).and_then(|n| n.parent)) {
-                    return Err(component_error("binding would nest the component in itself"));
-                }
+            if let Some(reason) = main_binding_error(doc, node, property) {
+                return Err(component_error(reason));
             }
         }
     }
@@ -1741,6 +1812,11 @@ pub fn set_instance_property(doc: &mut Document, instance: NodeId, name: &str, v
             (PropKind::Variant { options }, PropValue::Variant(option)) => {
                 if !options.contains(option) {
                     return Err(component_error(format!("variant option '{option}' does not exist")));
+                }
+                if let Some(target) = variant_for_value(doc, instance, name, option) {
+                    if would_nest_in_itself(doc, target, node.parent) {
+                        return Err(component_error("variant change would nest a component in itself"));
+                    }
                 }
             }
             (PropKind::InstanceSwap { .. }, PropValue::Instance(id)) => {
@@ -2142,6 +2218,23 @@ mod tests {
     }
 
     #[test]
+    fn combine_refuses_nested_components() {
+        let mut f = fx();
+        let id = f.d.alloc_id();
+        let outer = f.d.insert(f.page, Node::frame(id, Rect::new(500.0, 0.0, 200.0, 200.0))).unwrap();
+        let c = create_component(&mut f.d, outer);
+        apply(&mut f.d, c);
+        let id = f.d.alloc_id();
+        let inner = f.d.insert(outer, Node::frame(id, Rect::new(0.0, 0.0, 50.0, 50.0))).unwrap();
+        let c = create_component(&mut f.d, inner);
+        apply(&mut f.d, c);
+        let kids = f.d.get(f.page).unwrap().children.len();
+        assert!(is_noop(&combine_as_variants(&mut f.d, &[inner, outer])));
+        assert_eq!(f.d.get(f.page).unwrap().children.len(), kids, "no set was inserted");
+        assert_eq!(f.d.get(inner).unwrap().parent, Some(outer), "no component was moved");
+    }
+
+    #[test]
     fn variant_prop_swaps_instance_to_matching_variant() {
         let (mut f, set, small, big) = variant_fixture();
         let c = create_instance(&mut f.d, small, f.page, Vec2::new(500.0, 0.0));
@@ -2257,6 +2350,60 @@ mod tests {
         let outer = *f.d.get(f.page).unwrap().children.last().unwrap();
         let err = set_instance_property(&mut f.d, outer, "Swap", Some(PropValue::Instance(card))).unwrap_err();
         assert!(err.to_string().contains("nest"), "an instance value cannot point back at its own component");
+    }
+
+    #[test]
+    fn variant_switch_cannot_nest_a_component_in_itself() {
+        let (mut f, _set, small, big) = variant_fixture();
+        let c = create_instance(&mut f.d, small, big, Vec2::ZERO);
+        apply(&mut f.d, c);
+        let inner = *f.d.get(big).unwrap().children.last().unwrap();
+        let err = set_instance_property(&mut f.d, inner, "Size", Some(PropValue::Variant("Large".into()))).unwrap_err();
+        assert!(err.to_string().contains("nest"));
+        assert!(is_noop(&set_instance_prop(&mut f.d, inner, "Size", Some(PropValue::Variant("Large".into())))));
+        assert_eq!(instance_component(f.d.get(inner).unwrap()), Some(small), "the instance stays on Small");
+    }
+
+    #[test]
+    fn main_component_binding_requires_an_instance() {
+        let mut f = fx();
+        let id = f.d.alloc_id();
+        let alt = f.d.insert(f.page, Node::frame(id, Rect::new(0.0, 400.0, 50.0, 50.0))).unwrap();
+        let c = create_component(&mut f.d, alt);
+        apply(&mut f.d, c);
+        let c = add_component_property(&mut f.d, f.comp, "Swap", PropKind::InstanceSwap { preferred: vec![] }, PropValue::Instance(alt)).unwrap();
+        apply(&mut f.d, c);
+        let err = bind_component_property(&mut f.d, f.bg, OverrideField::MainComponent, Some("Swap")).unwrap_err();
+        assert!(err.to_string().contains("instance"));
+        let before = f.d.get(f.bg).unwrap().name.clone();
+        assert!(is_noop(&bind_prop(&mut f.d, f.bg, OverrideField::MainComponent, Some("Swap"))));
+        assert_eq!(f.d.get(f.bg).unwrap().name, before, "the rectangle is not renamed");
+        assert!(f.d.get(f.bg).unwrap().component.bindings.is_empty(), "and not bound");
+    }
+
+    #[test]
+    fn stale_swap_default_does_not_empty_the_slot() {
+        let mut f = fx();
+        let id = f.d.alloc_id();
+        let gone = f.d.insert(f.page, Node::frame(id, Rect::new(0.0, 500.0, 50.0, 50.0))).unwrap();
+        let c = create_component(&mut f.d, gone);
+        apply(&mut f.d, c);
+        let id = f.d.alloc_id();
+        let card = f.d.insert(f.page, Node::frame(id, Rect::new(0.0, 700.0, 300.0, 100.0))).unwrap();
+        let c = create_component(&mut f.d, card);
+        apply(&mut f.d, c);
+        let c = create_instance(&mut f.d, f.comp, card, Vec2::ZERO);
+        apply(&mut f.d, c);
+        let slot = *f.d.get(card).unwrap().children.last().unwrap();
+        let c = add_component_property(&mut f.d, card, "Swap", PropKind::InstanceSwap { preferred: vec![] }, PropValue::Instance(gone)).unwrap();
+        apply(&mut f.d, c);
+        apply(&mut f.d, Command::Remove { id: gone });
+
+        let err = bind_component_property(&mut f.d, slot, OverrideField::MainComponent, Some("Swap")).unwrap_err();
+        assert!(err.to_string().contains("main component"));
+        assert!(is_noop(&bind_prop(&mut f.d, slot, OverrideField::MainComponent, Some("Swap"))));
+        assert_eq!(f.d.get(slot).unwrap().children.len(), 3, "the slot keeps its children");
+        assert_eq!(instance_component(f.d.get(slot).unwrap()), Some(f.comp));
     }
 
     #[test]
