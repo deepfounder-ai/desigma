@@ -47,6 +47,8 @@ pub struct ExecStats {
     pub pool_bytes: u64,
     /// Programs whose result was taken from an earlier frame.
     pub results_reused: u32,
+    /// Parts submitted while recording (0: the whole frame went into the caller's encoder).
+    pub early_submits: u32,
 }
 
 /// The rendered page.
@@ -89,6 +91,15 @@ pub struct Renderer {
 }
 
 const RAMP_ROWS: u32 = 1024;
+
+/// Passes recorded before the frame so far is submitted and recording goes on
+/// in a fresh encoder. wgpu's Metal backend makes one command buffer per pass and
+/// reports the device lost once 4096 of them are waiting to be submitted, so a
+/// busy page (tens of thousands of passes, e.g. a UI kit page full of glass and
+/// blur) recorded into one encoder used to lose the device and crash the editor.
+/// Copies are not counted and add some command buffers of their own (about half
+/// as many again on such pages), which this bound leaves ample room for.
+const PASSES_PER_SUBMIT: u32 = 1024;
 
 fn color_of(c: [f32; 4]) -> wgpu::Color {
     wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: c[3] as f64 }
@@ -262,7 +273,21 @@ impl Renderer {
         o
     }
 
+    /// Submits what `enc` recorded so far (uniforms flushed first) and leaves a
+    /// fresh encoder in its place. Must be called between passes.
+    fn submit_part(&mut self, enc: &mut wgpu::CommandEncoder) {
+        self.ring.flush(&self.queue);
+        let next = self.dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("desigma-gpu frame (continued)") });
+        let part = std::mem::replace(enc, next);
+        self.queue.submit([part.finish()]);
+    }
+
     /// Records the passes for `frame` into `enc` and returns the page texture.
+    ///
+    /// A frame with many passes is submitted in parts while it is recorded (see
+    /// [`PASSES_PER_SUBMIT`]): `enc` is then a fresh encoder holding the rest, and
+    /// commands the caller recorded into it before this call were submitted
+    /// with the first part, in order.
     pub fn render(&mut self, frame: &Frame, enc: &mut wgpu::CommandEncoder) -> Output {
         self.frame_no += 1;
         self.stats = ExecStats::default();
@@ -376,6 +401,8 @@ struct FrameRun<'a> {
     clip_bgs: HashMap<ProgId, wgpu::BindGroup>,
     output: Output,
     stats: ExecStats,
+    /// Pass count (`passes + blur_passes`) at the last early submit.
+    submitted_at: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -511,9 +538,17 @@ impl<'a> FrameRun<'a> {
         }
         let (dev, queue) = (r.dev.clone(), r.queue.clone());
         r.arena.ensure(&dev, &queue, &meshes);
+        let mut early_submits = 0;
         {
             let mut seen = std::collections::HashSet::new();
+            // each new image builds its mip chain with one pass per level
+            let mut mip_passes = 0;
             for img in images {
+                if mip_passes >= PASSES_PER_SUBMIT {
+                    r.submit_part(enc);
+                    early_submits += 1;
+                    mip_passes = 0;
+                }
                 if !seen.insert(img.id) {
                     continue;
                 }
@@ -535,6 +570,7 @@ impl<'a> FrameRun<'a> {
                 };
                 let t = up.upload(&img);
                 r.images.insert(img.id, t);
+                mip_passes += 31 - img.w.max(img.h).clamp(1, r.max_dim.max(64)).leading_zeros();
             }
         }
         // instance buffer
@@ -564,7 +600,19 @@ impl<'a> FrameRun<'a> {
             inst_base,
             clip_bgs: HashMap::new(),
             output,
-            stats: ExecStats::default(),
+            stats: ExecStats { early_submits, ..Default::default() },
+            submitted_at: 0,
+        }
+    }
+
+    /// Submits the frame so far once [`PASSES_PER_SUBMIT`] passes were recorded
+    /// since the last submit. Called between programs, when no pass is open.
+    fn maybe_submit(&mut self, enc: &mut wgpu::CommandEncoder) {
+        let passes = self.stats.passes + self.stats.blur_passes;
+        if passes - self.submitted_at >= PASSES_PER_SUBMIT {
+            self.r.submit_part(enc);
+            self.stats.early_submits += 1;
+            self.submitted_at = passes;
         }
     }
 
@@ -613,6 +661,7 @@ impl<'a> FrameRun<'a> {
         if self.done[id as usize] {
             return;
         }
+        self.maybe_submit(enc);
         let frame = self.frame;
         let prog = &frame.programs[id as usize];
         self.stats.programs_run += 1;
@@ -663,6 +712,8 @@ impl<'a> FrameRun<'a> {
         let mut i = 0;
         let nops = prog.ops.len();
         while i < nops {
+            // a program can composite thousands of children: check between its passes too
+            self.maybe_submit(enc);
             let mut j = i;
             while j < nops && self.passable(&prog.ops[j]) {
                 j += 1;
