@@ -110,10 +110,7 @@ mod tests {
         group.constraints = Constraints { horizontal: Constraint::Scale, vertical: Constraint::Scale };
         let group_id = doc.insert(frame_id, group).unwrap();
 
-        let path = Path {
-            cmds: vec![PathCmd::MoveTo(v2(10.0, 20.0)), PathCmd::LineTo(v2(50.0, 40.0)), PathCmd::Close],
-            fill_rule: FillRule::NonZero,
-        };
+        let path = Path { cmds: vec![PathCmd::MoveTo(v2(10.0, 20.0)), PathCmd::LineTo(v2(50.0, 40.0)), PathCmd::Close], fill_rule: FillRule::NonZero };
         let mut vec_node = Node::new(doc.alloc_id(), NodeKind::Vector { paths: vec![path], network: None });
         vec_node.transform = Affine::translate(10.0, 10.0);
         vec_node.size = v2(50.0, 40.0);

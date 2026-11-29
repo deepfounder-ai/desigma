@@ -313,9 +313,7 @@ pub fn relayout_around(doc: &mut Document, ed: &mut Edit, id: NodeId) {
 pub fn apply_constraints(doc: &mut Document, ed: &mut Edit, frame: NodeId, old: Vec2, new: Vec2) {
     let Some(f) = doc.get(frame) else { return };
     let is_group = matches!(f.kind, NodeKind::Group);
-    if f.kind.frame_props().map(|p| p.auto_layout.is_some()).unwrap_or(false)
-        || matches!(f.kind, NodeKind::BoardSection(_) | NodeKind::Table(_))
-    {
+    if f.kind.frame_props().map(|p| p.auto_layout.is_some()).unwrap_or(false) || matches!(f.kind, NodeKind::BoardSection(_) | NodeKind::Table(_)) {
         return;
     }
     let dw = new.x - old.x;
@@ -325,11 +323,7 @@ pub fn apply_constraints(doc: &mut Document, ed: &mut Edit, frame: NodeId, old: 
     }
     for c in f.children.clone() {
         let Some(k) = doc.get(c) else { continue };
-        let (cons_h, cons_v) = if is_group {
-            (Constraint::Scale, Constraint::Scale)
-        } else {
-            (k.constraints.horizontal, k.constraints.vertical)
-        };
+        let (cons_h, cons_v) = if is_group { (Constraint::Scale, Constraint::Scale) } else { (k.constraints.horizontal, k.constraints.vertical) };
         let rotated = k.transform.b.abs() > 1e-4 || k.transform.c.abs() > 1e-4;
         if rotated && (cons_h != Constraint::Scale || cons_v != Constraint::Scale) {
             continue;
