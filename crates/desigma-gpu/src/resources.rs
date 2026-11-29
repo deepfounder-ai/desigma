@@ -229,6 +229,8 @@ const SLOT: u64 = 256;
 #[derive(Default)]
 pub struct Ring {
     chunks: Vec<(wgpu::Buffer, Vec<u8>)>,
+    /// Bytes of each chunk's staging already uploaded by [`Ring::flush`] this frame.
+    flushed: Vec<usize>,
     cur: usize,
     off: u64,
 }
@@ -240,6 +242,7 @@ impl Ring {
         for (_, staged) in &mut self.chunks {
             staged.clear();
         }
+        self.flushed.clear();
     }
 
     /// Writes `v` into a fresh 256-byte slot; returns the buffer, offset and size.
@@ -269,12 +272,17 @@ impl Ring {
         (buf.clone(), off, size)
     }
 
-    /// Uploads every slot written since [`Ring::reset`].
+    /// Uploads every slot written since the last flush (or [`Ring::reset`]). A frame
+    /// that is submitted in parts flushes before each part.
     pub fn flush(&mut self, queue: &wgpu::Queue) {
-        for (buf, staged) in &self.chunks {
-            if !staged.is_empty() {
-                queue.write_buffer(buf, 0, staged);
+        self.flushed.resize(self.chunks.len(), 0);
+        for ((buf, staged), done) in self.chunks.iter().zip(self.flushed.iter_mut()) {
+            // write offsets must stay 4-byte aligned; slots start on 256-byte boundaries
+            let from = *done & !3;
+            if staged.len() > from {
+                queue.write_buffer(buf, from as u64, &staged[from..]);
             }
+            *done = staged.len();
         }
     }
 }

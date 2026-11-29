@@ -127,6 +127,27 @@ fn extreme_effects_render() {
     assert!(c.report.ssim > 0.9, "{:?}", c.report);
 }
 
+#[test]
+fn frame_with_thousands_of_passes_renders() {
+    let Some(mut g) = gpu() else { return };
+    // 3600 small blurred layers, each its own program and blur passes (distinct colours keep
+    // the result cache out of it). Recorded into one encoder this exceeded the 4096
+    // command buffers wgpu's Metal backend allows unsubmitted and lost the device.
+    let mut t = T::new();
+    for y in 0..60 {
+        for x in 0..60 {
+            let r = t.rect(None, Rect::new(x as f32 * 10.0 + 1.0, y as f32 * 10.0 + 1.0, 8.0, 8.0), Color::rgb(x as u8 * 4, y as u8 * 4, 0x80));
+            t.node(r).effects = vec![Effect::LayerBlur { radius: 2.0, visible: true }];
+        }
+    }
+    let c = compare(&mut g, "many_passes", &t.doc, t.page, Viewport::default(), (600, 600), 8);
+    let st = g.renderer.stats;
+    assert!(st.passes + st.blur_passes > 4096, "scene too small to need splitting: {st:?}");
+    assert!(st.early_submits > 0, "{st:?}");
+    assert!(c.report.ssim > 0.9, "{:?}", c.report);
+}
+
+
 fn board_scene() -> (Document, NodeId) {
     let mut t = T::new();
     t.doc.kind = DocumentKind::Board;
