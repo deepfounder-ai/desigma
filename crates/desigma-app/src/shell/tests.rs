@@ -345,6 +345,16 @@ fn rail_menu_opens_and_closes() {
 }
 
 #[test]
+fn dragging_the_left_panel_edge_resizes_it() {
+    let mut s = Sim::new();
+    let before = s.app().ui.left_w.unwrap_or(crate::theme::LEFT_PANEL_WIDTH);
+    let edge = crate::theme::RAIL_WIDTH + crate::theme::BORDER_WIDTH + before + crate::theme::BORDER_WIDTH;
+    s.drag(Pos2::new(edge + 2.0, 500.0), Pos2::new(edge + 82.0, 500.0));
+    let after = s.app().ui.left_w.unwrap_or(crate::theme::LEFT_PANEL_WIDTH);
+    assert!((after - before - 80.0).abs() < 12.0, "width {before} -> {after}");
+}
+
+#[test]
 fn marquee_selects_multiple_and_nudges() {
     let mut s = Sim::new();
     let a = s.screen(560.0, 290.0);

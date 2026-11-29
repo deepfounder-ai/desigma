@@ -182,6 +182,10 @@ pub const RAIL_ICON_CENTER_Y: f32 = 20.0;
 pub const RAIL_LABEL_CENTER_Y: f32 = 44.0;
 
 pub const LEFT_PANEL_WIDTH: f32 = 240.0;
+/// Narrowest the editor left panel may be dragged.
+pub const LEFT_PANEL_MIN_WIDTH: f32 = 180.0;
+/// Widest the editor left panel may be dragged.
+pub const LEFT_PANEL_MAX_WIDTH: f32 = 480.0;
 pub const LEFT_HEADER_HEIGHT: f32 = 65.0;
 pub const LEFT_FILE_NAME_Y: f32 = 16.0;
 pub const LEFT_SUBLABEL_Y: f32 = 40.0;

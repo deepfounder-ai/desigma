@@ -10,7 +10,7 @@ use crate::panels::menus::{self, Action};
 use crate::panels::{self, left, rail, right, toolbar};
 use crate::theme;
 use crate::widgets;
-use egui::{Align2, Context, Event, Key, Pos2, Rect, Vec2};
+use egui::{Align2, Context, Event, Key, Pos2, Rect, Sense, Vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -801,7 +801,9 @@ impl Shell {
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, theme::BG);
         let rail_w = theme::RAIL_WIDTH + theme::BORDER_WIDTH;
-        let panel_w = theme::LEFT_PANEL_WIDTH + theme::BORDER_WIDTH;
+        let left_w = self.app.ui.left_w.unwrap_or(theme::LEFT_PANEL_WIDTH).clamp(theme::LEFT_PANEL_MIN_WIDTH, theme::LEFT_PANEL_MAX_WIDTH);
+        self.app.ui.left_w = Some(left_w);
+        let panel_w = left_w + theme::BORDER_WIDTH;
         let rail_rect = Rect::from_min_max(full.min, Pos2::new(full.left() + rail_w, full.bottom()));
         let left_rect = Rect::from_min_max(Pos2::new(rail_rect.right(), full.top()), Pos2::new(rail_rect.right() + panel_w, full.bottom()));
         // a board has no right panel: its contextual toolbar floats over the canvas instead
@@ -854,6 +856,19 @@ impl Shell {
                 }
             } else {
                 left::show(&mut self.app, ui, left_rect);
+            }
+            if !self.app.ui.left_collapsed {
+                // The edge lives just outside the panel so the layers scrollbar
+                // keeps its own drags; the canvas starts at the same x.
+                let handle = Rect::from_min_max(Pos2::new(left_rect.right(), full.top()), Pos2::new(left_rect.right() + 4.0, full.bottom()));
+                let resp = ui.interact(handle, ui.id().with("left-panel-resize"), Sense::drag());
+                if resp.hovered() || resp.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+                if resp.dragged() {
+                    let w = self.app.ui.left_w.unwrap_or(theme::LEFT_PANEL_WIDTH) + resp.drag_delta().x;
+                    self.app.ui.left_w = Some(w.clamp(theme::LEFT_PANEL_MIN_WIDTH, theme::LEFT_PANEL_MAX_WIDTH));
+                }
             }
             if board {
                 crate::board::toolbar::show(&mut self.app, ui, canvas_rect_for_toolbar(full));
