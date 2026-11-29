@@ -42,11 +42,19 @@ pub fn decode_fig_to_json(bytes: &[u8]) -> Result<Value, FigError> {
 
 /// Imports a `.fig` file (raw fig-kiwi or zip-wrapped) from bytes.
 pub fn import_fig(bytes: &[u8]) -> Result<Document, FigError> {
-    let d = decode(bytes)?;
-    let name = d.archive.meta.as_ref().and_then(|m| fstr(m, "file_name").or_else(|| fstr(m, "name"))).unwrap_or("Untitled").to_string();
-    let rest = message_to_rest(&d.message, &name);
+    let Decoded { archive, message } = decode(bytes)?;
+    let Archive { canvas, images, meta } = archive;
+    // The container bytes and the decoded kiwi tree are only needed to build
+    // the REST-shaped value. Dropping them before the document is built keeps
+    // them out of the import peak: large files carry several copies of the
+    // same node data at once.
+    drop(canvas);
+    let name = meta.as_ref().and_then(|m| fstr(m, "file_name").or_else(|| fstr(m, "name"))).unwrap_or("Untitled").to_string();
+    let rest = message_to_rest(&message, &name);
+    drop(message);
+    drop(meta);
     let mut doc = rest_import::import_rest_value(&rest, true)?;
-    doc.images = d.archive.images;
+    doc.images = images;
     Ok(doc)
 }
 
