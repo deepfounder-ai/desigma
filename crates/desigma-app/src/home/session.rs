@@ -5,7 +5,8 @@ use super::{thumb, Home, Section};
 use crate::app::App;
 use desigma_doc::{Document, DocumentKind};
 use desigma_library::Library;
-use std::hash::{Hash, Hasher};
+use std::hash::Hasher;
+use std::io::Write;
 use std::path::PathBuf;
 
 /// Seconds without a document change before a library file is autosaved.
@@ -44,15 +45,38 @@ impl Autosave {
     }
 }
 
+/// Hashes the compact serialized document while it is written, without
+/// building the JSON text in memory.
 pub(crate) fn doc_hash(doc: &Document) -> u64 {
-    json_hash(&doc.to_json().unwrap_or_default())
+    let mut writer = HashWriter::default();
+    if doc.write_json(&mut writer).is_err() {
+        return 0;
+    }
+    writer.finish()
 }
 
-/// [`doc_hash`] of a document already serialized by [`Document::to_json`].
-fn json_hash(json: &str) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    json.hash(&mut h);
-    h.finish()
+#[derive(Default)]
+struct HashWriter(std::collections::hash_map::DefaultHasher);
+
+impl Write for HashWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        Hasher::write(&mut self.0, bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl HashWriter {
+    fn finish(self) -> u64 {
+        // Match `Hash for str`, which terminates the bytes with 0xff, so the
+        // streamed hash equals the previous hash of `to_json()`.
+        let mut hasher = self.0;
+        Hasher::write_u8(&mut hasher, 0xff);
+        hasher.finish()
+    }
 }
 
 impl App {
@@ -217,13 +241,12 @@ impl App {
             // an old version is on screen: the file on disk must keep the live document
             return Err("Go back to the current version before saving".into());
         }
-        let json = self.doc.to_json().map_err(|e| format!("Cannot save: {e}"))?;
-        let hash = json_hash(&json);
+        let hash = doc_hash(&self.doc);
         if only_changes && hash == self.autosave.saved_hash {
             self.autosave.changed_at = None;
             return Ok(false);
         }
-        lib.save_file_json(&lf.id, &json).map_err(|e| format!("Cannot save: {e}"))?;
+        lib.save_file_doc(&lf.id, &self.doc).map_err(|e| format!("Cannot save: {e}"))?;
         self.autosave.saved_hash = hash;
         self.autosave.changed_at = None;
         thumb::refresh_in_background(lib, lf.id, self.export_doc().into_owned());
@@ -423,6 +446,20 @@ fn write_shared(root: &std::path::Path, doc: &Document, source: &std::path::Path
 #[cfg(test)]
 mod shared_name_tests {
     use super::*;
+    use std::hash::{Hash, Hasher};
+
+    #[test]
+    fn doc_hash_matches_compact_serialization_and_changes_on_edit() {
+        let mut doc = Document::new("Hash");
+        let page = doc.add_page("P");
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        doc.to_json().unwrap().hash(&mut hash);
+        assert_eq!(doc_hash(&doc), hash.finish());
+        let before = doc_hash(&doc);
+        let id = doc.alloc_id();
+        doc.insert(page, desigma_doc::Node::rectangle(id, desigma_doc::Rect::new(0.0, 0.0, 1.0, 1.0))).unwrap();
+        assert_ne!(doc_hash(&doc), before);
+    }
 
     #[test]
     fn shared_names_keep_unicode_and_do_not_collide() {
