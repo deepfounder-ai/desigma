@@ -423,6 +423,9 @@ pub fn call<H: Host>(host: &mut H, name: &str, args: Value) -> Result<Value, Str
                 if n.component.source.is_some() {
                     return Err(format!("node {id} is a mirrored layer inside an instance"));
                 }
+                if n.parent.is_some_and(|p| matches!(host.doc().get(p).map(|p| &p.kind), Some(NodeKind::ComponentSet(_)))) {
+                    return Err(format!("node {id} is already a variant of a component set"));
+                }
             }
             let ids: Vec<NodeId> = a.component_ids.iter().map(|id| NodeId(*id)).collect();
             let cmd = desigma_doc::combine_as_variants_with_name(host.doc_mut(), &ids, a.name.as_deref());
@@ -443,9 +446,8 @@ pub fn call<H: Host>(host: &mut H, name: &str, args: Value) -> Result<Value, Str
             };
             let values: Vec<(String, String)> = a.values.into_iter().collect();
             let set = NodeId(a.set_id);
-            let cmd = desigma_doc::add_variant(host.doc_mut(), set, NodeId(a.source_id), mode, &values).map_err(|e| e.to_string())?;
+            let (cmd, variant_id) = desigma_doc::add_variant(host.doc_mut(), set, NodeId(a.source_id), mode, &values).map_err(|e| e.to_string())?;
             host.exec_derived(cmd)?;
-            let variant_id = desigma_doc::find_variant(host.doc(), set, &values).ok_or("variant was not created")?;
             let properties = host.doc().get(set).map(|n| n.component.props.clone()).unwrap_or_default();
             let name = host.doc().get(variant_id).map(|n| n.name.clone()).unwrap_or_default();
             Ok(json!({"variant_id":variant_id.0,"name":name,"properties":properties,"changed":true}))

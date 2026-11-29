@@ -164,13 +164,12 @@ impl App {
     }
 
     pub fn add_variant(&mut self, set: NodeId, source: NodeId, mode: AddVariantMode, values: &[(String, String)]) -> Result<NodeId, String> {
-        let cmd = desigma_doc::add_variant(&mut self.doc, set, source, mode, values).map_err(|e| e.to_string())?;
+        let (cmd, id) = desigma_doc::add_variant(&mut self.doc, set, source, mode, values).map_err(|e| e.to_string())?;
         let mut tx = Tx::new();
         if !self.push_cmd(&mut tx, cmd) {
             tx.cancel(&mut self.doc);
             return Err("variant edit failed".into());
         }
-        let id = desigma_doc::find_variant(&self.doc, set, values).ok_or("variant was not created")?;
         self.run_tx(tx);
         self.selection = vec![id];
         Ok(id)

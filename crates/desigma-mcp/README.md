@@ -117,7 +117,7 @@ Imports are limited to 64 MiB per file, 100,000 layers, and 256 levels of nestin
 | `desigma_create_instance` | Place an instance of a main component in a container at (x, y). |
 | `desigma_detach_instance` | Detach an instance in place, keeping its mirrored subtree as ordinary layers. |
 | `desigma_sync_instances` | Re-apply a main component's current state to all of its instances. |
-| `desigma_combine_as_variants` | Create a component set from 1–100 existing main components, optionally named. |
+| `desigma_combine_as_variants` | Create a component set from 1–100 existing main components that are not already variants of another set, optionally named. |
 | `desigma_add_variant` | Add a variant by copying a component or moving a standalone component into a set; values must cover every variant property. |
 | `desigma_remove_variant` | Remove an unused variant; refuses when instances point at it or it is the last variant, then prunes options/defaults. |
 | `desigma_rename_variant` | Rename a variant with complete property values; updates the set options, default, and explicit instance selections. |

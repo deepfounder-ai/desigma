@@ -454,3 +454,28 @@ fn variants_properties_and_instance_values_survive_save_and_reopen() {
     let icon_child = s.call("desigma_list_nodes", json!({"parent_id":instance})).unwrap()["nodes"].as_array().unwrap()[0]["node_id"].clone();
     assert_eq!(s.call("desigma_get_node", json!({"node_id":icon_child})).unwrap()["node"]["visible"], false);
 }
+
+#[test]
+fn add_variant_trims_values_and_combine_refuses_variants() {
+    let dir = Workspace::new();
+    let mut s = Session::with_discovery(&dir.0, None).unwrap();
+    let page = s.call("desigma_get_document", json!({})).unwrap()["pages"][0]["node_id"].clone();
+    let frame = |s: &mut Session, name: &str, x: f64| {
+        s.call("desigma_create_node", json!({"parent_id":page,"kind":"frame","name":name,"x":x,"width":100,"height":40})).unwrap()["node"]["id"].clone()
+    };
+    let small = frame(&mut s, "Size=Small", 0.0);
+    let large = frame(&mut s, "Size=Large", 150.0);
+    for id in [&small, &large] {
+        s.call("desigma_create_component", json!({"node_id":id})).unwrap();
+    }
+    let combined = s.call("desigma_combine_as_variants", json!({"component_ids":[small,large],"name":"Button"})).unwrap();
+    let set = combined["set_id"].clone();
+    let small = combined["variant_ids"][0].clone();
+
+    let added = s.call("desigma_add_variant", json!({"set_id":set,"source_id":small,"mode":"copy","values":{"Size":" Medium "}})).unwrap();
+    assert_eq!(added["name"], "Size=Medium");
+    assert_eq!(added["properties"][0]["kind"]["Variant"]["options"], json!(["Small", "Large", "Medium"]));
+    assert!(s.call("desigma_add_variant", json!({"set_id":set,"source_id":small,"mode":"copy","values":{"Size":" Medium "}})).is_err());
+    let refused = s.call("desigma_combine_as_variants", json!({"component_ids":[small]})).unwrap_err();
+    assert!(refused.contains("already a variant"), "{refused}");
+}

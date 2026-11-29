@@ -455,3 +455,11 @@ Auto	自动
 Generating image…	正在生成图像…
 Select a component or component set	选择一个组件或组件集
 Use Rename variant to keep the variant properties in sync	使用“重命名变体”以保持变体属性同步
+Variants	变体
+Add variant	添加变体
+Rename variant	重命名变体
+Remove variant	移除变体
+Add to variant set…	添加到变体集…
+Move component into set	将组件移入组件集
+Choose a component set	选择组件集
+No component sets	没有组件集
