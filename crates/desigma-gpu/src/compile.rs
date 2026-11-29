@@ -203,8 +203,23 @@ impl Ctx<'_> {
     }
 
     fn push_op(&mut self, op: Op) {
+        // A layer that drew nothing is transparent, and compositing a transparent source
+        // leaves the destination as it is in every mode. Dropping the composite keeps the
+        // layer from being run at all: each one costs a clear pass and splits its parent's
+        // pass, and busy pages (layers culled down to nothing) have thousands of them.
+        if let Op::Composite(c) = &op {
+            if self.is_blank(c.src) {
+                return;
+            }
+        }
         let c = self.cur() as usize;
         self.progs[c].ops.push(op);
+    }
+
+    /// The program renders fully transparent pixels.
+    fn is_blank(&self, id: ProgId) -> bool {
+        let p = &self.progs[id as usize];
+        p.ops.is_empty() && p.pixels.is_none() && p.clear[3] <= 0.0
     }
 
     fn new_prog(&mut self, mut rect: IRect) -> ProgId {

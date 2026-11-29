@@ -147,6 +147,30 @@ fn frame_with_thousands_of_passes_renders() {
     assert!(c.report.ssim > 0.9, "{:?}", c.report);
 }
 
+#[test]
+fn layers_that_draw_nothing_are_not_composited() {
+    // a half-transparent frame needs its own layer, but with its only child hidden the
+    // layer stays empty: compositing it would change nothing, so it is left out
+    let mut t = T::new();
+    let fr = t.add(None, |id| Node::frame(id, Rect::new(10.0, 10.0, 80.0, 60.0)));
+    t.node(fr).fills.clear();
+    t.node(fr).opacity = 0.5;
+    let hidden = t.rect(Some(fr), Rect::new(10.0, 10.0, 40.0, 30.0), Color::rgb(0xF2, 0x4E, 0x1E));
+    let shown = t.rect(None, Rect::new(100.0, 10.0, 40.0, 30.0), Color::rgb(0x18, 0xA0, 0xFB));
+    t.node(shown).opacity = 0.5;
+    let (vp, page) = (Viewport::default(), t.page);
+    let stats = |doc: &Document| desigma_gpu::SceneCompiler::new().compile(doc, page, 0, &vp, (160, 80)).stats();
+    t.node(hidden).visible = false;
+    assert_eq!(stats(&t.doc).composites, 0, "empty layer was composited");
+    // the same frame with its child visible is composited as before
+    t.node(hidden).visible = true;
+    assert_eq!(stats(&t.doc).composites, 1);
+    t.node(hidden).visible = false;
+    if let Some(mut g) = gpu() {
+        let c = compare(&mut g, "empty_layer", &t.doc, t.page, vp, (160, 80), 8);
+        assert!(c.report.ratio < 0.03, "{:?}", c.report);
+    }
+}
 
 fn board_scene() -> (Document, NodeId) {
     let mut t = T::new();
