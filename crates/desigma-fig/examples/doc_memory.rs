@@ -2,6 +2,7 @@
 //!
 //!   cargo run --release -p desigma-fig --example doc_memory -- file.fig|file.desigma
 //!   cargo run --release -p desigma-fig --example doc_memory -- --synth <instances> <out.desigma>
+//!   cargo run --release -p desigma-fig --example doc_memory -- --synth-fig <instances> <out.fig>
 //!
 //! A counting global allocator records the live heap and its peak during each phase
 //! (read, import/parse, save, reload), so numbers are comparable across platforms and
@@ -10,7 +11,9 @@
 //!
 //! `--synth` first writes a reproducible large file (one component of vector icons and
 //! `<instances>` instances of it), then measures that file. Use it for numbers that can be
-//! shared without a private design file.
+//! shared without a private design file. `--synth-fig` builds the same shape as a `.fig`
+//! through the importer's test schema, so `import_fig` can be measured without a private
+//! Figma file.
 
 use desigma_doc::*;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -124,6 +127,53 @@ fn synth(instances: usize) -> Document {
     doc
 }
 
+/// Builds a `.fig` with one component of [`SYNTH_VECTORS`] shapes and `instances`
+/// instances of it, through the same reduced schema the importer tests use.
+fn synth_fig(instances: usize) -> Vec<u8> {
+    use desigma_fig::kiwi::KiwiValue as V;
+    use desigma_fig::testkit::{figma_like_schema, guid, matrix, msg, node, solid, vec2};
+
+    let doc = node((0, 0), (0, 0), "!", "DOCUMENT", "Document", vec![]);
+    let page = node((0, 1), (0, 0), "a", "CANVAS", "Page 1", vec![]);
+    let comp = node(
+        (1, 1),
+        (0, 1),
+        "a",
+        "SYMBOL",
+        "Icon",
+        vec![("size", vec2(24.0, 24.0)), ("transform", matrix(0.0, -100.0)), ("fillPaints", V::Array(vec![solid(0.2, 0.2, 0.2)]))],
+    );
+    let mut changes = vec![doc, page, comp];
+    for v in 0..SYNTH_VECTORS {
+        changes.push(node(
+            (1, 2 + v as u32),
+            (1, 1),
+            &format!("{v}"),
+            "RECTANGLE",
+            &format!("shape {v}"),
+            vec![("size", vec2(24.0, 24.0)), ("transform", matrix(v as f32 * 2.0, v as f32 * 2.0)), ("fillPaints", V::Array(vec![solid(0.1, 0.1, 0.1)]))],
+        ));
+    }
+    let cols = (instances as f32).sqrt().ceil().max(1.0) as usize;
+    for i in 0..instances {
+        let id = (2 + (i / 1000) as u32, (i % 1000) as u32 + 1);
+        let at = ((i % cols) as f32 * 32.0, (i / cols) as f32 * 32.0);
+        changes.push(node(
+            id,
+            (0, 1),
+            &format!("{i:06}"),
+            "INSTANCE",
+            "Icon copy",
+            vec![("size", vec2(24.0, 24.0)), ("transform", matrix(at.0, at.1)), ("symbolData", msg(vec![("symbolID", guid(1, 1))]))],
+        ));
+    }
+    let message = msg(vec![("nodeChanges", V::Array(changes)), ("blobs", V::Array(Vec::new()))]);
+    let schema = figma_like_schema();
+    let root = schema.find("Message").expect("Message definition");
+    let body = schema.encode_message(root, &message).expect("encode message");
+    desigma_fig::container::write_container(&schema.encode(), &body, desigma_fig::container::Compression::Deflate, 101)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let path = match args.as_slice() {
@@ -139,9 +189,18 @@ fn main() {
             println!("wrote {out}\n");
             out.clone()
         }
+        [flag, count, out] if flag == "--synth-fig" => {
+            let count: usize = count.parse().expect("instance count");
+            let bytes = phase("generate", || synth_fig(count));
+            phase("write", || std::fs::write(out, &bytes).expect("write file"));
+            println!("wrote {out} ({:.1} MB)\n", mb(bytes.len()));
+            out.clone()
+        }
         [path] if !path.starts_with("--") => path.clone(),
         _ => {
-            eprintln!("usage: doc_memory <file.fig|file.desigma|file.json>\n       doc_memory --synth <instances> <out.desigma>");
+            eprintln!(
+                "usage: doc_memory <file.fig|file.desigma|file.json>\n       doc_memory --synth <instances> <out.desigma>\n       doc_memory --synth-fig <instances> <out.fig>"
+            );
             std::process::exit(2);
         }
     };
