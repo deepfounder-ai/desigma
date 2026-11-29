@@ -335,11 +335,9 @@ impl App {
         let mut last_err = None;
         for p in paths {
             match lib.import_file(p, project, folder) {
-                Ok(e) => {
+                Ok((e, doc)) => {
                     ok += 1;
-                    if let Ok(doc) = lib.load_file(&e.id) {
-                        thumb::refresh_in_background(lib.clone(), e.id, doc);
-                    }
+                    thumb::refresh_in_background(lib.clone(), e.id, doc);
                 }
                 Err(e) => last_err = Some(format!("{}: {e}", p.file_name().and_then(|n| n.to_str()).unwrap_or("file"))),
             }

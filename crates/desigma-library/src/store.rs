@@ -522,11 +522,15 @@ impl Library {
     }
 
     /// Copies a `.desigma` file, or converts a `.fig` / `.pen` / `.json` / `.svg`, into a project.
-    pub fn import_file(&self, path: &Path, project: &str, folder: Option<&str>) -> Result<FileEntry> {
+    /// Imports a file into `project`; returns the entry and the parsed document, so
+    /// callers that need the document (thumbnails) do not read and parse the saved
+    /// file a second time.
+    pub fn import_file(&self, path: &Path, project: &str, folder: Option<&str>) -> Result<(FileEntry, Document)> {
         let doc = load_external(path)?;
         let stem = path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty());
         let name = if !doc.name.is_empty() { doc.name.clone() } else { stem.unwrap_or("Imported").to_string() };
-        self.create_file(project, folder, &name, &doc)
+        let entry = self.create_file(project, folder, &name, &doc)?;
+        Ok((entry, doc))
     }
 
     // ------------------------------------------------------------ recents / search
@@ -717,7 +721,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("hero.pen");
         std::fs::write(&src, r##"{"version":"2.21","children":[{"id":"a","type":"rectangle","width":20,"height":10,"fill":"#00FF00"}]}"##).unwrap();
-        let entry = lib.import_file(&src, &p.id, None).unwrap();
+        let (entry, _) = lib.import_file(&src, &p.id, None).unwrap();
         assert_eq!(entry.name, "hero");
         let d = lib.load_file(&entry.id).unwrap();
         assert_eq!(d.nodes.len(), 2);
@@ -896,12 +900,12 @@ mod tests {
         let p = lib.create_project("P").unwrap();
         let src = t.0.join("incoming.desigma");
         std::fs::write(&src, doc("From disk", 2).to_json().unwrap()).unwrap();
-        let e = lib.import_file(&src, &p.id, None).unwrap();
+        let (e, _) = lib.import_file(&src, &p.id, None).unwrap();
         assert_eq!(e.name, "From disk");
         assert_eq!(lib.load_file(&e.id).unwrap().nodes.len(), 3);
         let svg = t.0.join("icon.svg");
         std::fs::write(&svg, r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#f00"/></svg>"##).unwrap();
-        let s = lib.import_file(&svg, &p.id, None).unwrap();
+        let (s, _) = lib.import_file(&svg, &p.id, None).unwrap();
         assert_eq!(s.name, "icon");
         assert_eq!(lib.load_file(&s.id).unwrap().pages.len(), 1);
         let bad = t.0.join("bad.desigma");
