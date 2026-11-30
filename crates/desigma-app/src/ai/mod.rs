@@ -82,10 +82,68 @@ const GEMINI_MODELS: [(&str, &str); 4] = [
     ("Gemini 2.5 Flash-Lite", "gemini-2.5-flash-lite"),
 ];
 
+/// Designer instructions given to the agent with every brief (`{{PREVIEWS}}` = where it renders
+/// previews of its own work to check them).
+const GUIDE: &str = include_str!("guide.md");
+
+/// Format menu: label, and the line added to the brief.
+pub const FORMATS: [(&str, &str); 11] = [
+    ("Auto", ""),
+    ("Mobile screen", "Mobile app screen, 390×844 frame"),
+    ("Tablet", "Tablet screen, 834×1194 frame"),
+    ("Web page", "Desktop web page, 1440 wide, height to fit"),
+    ("Dashboard", "Desktop dashboard, 1440×1024 frame"),
+    ("Social post", "Social media post, 1080×1080 frame"),
+    ("Story", "Vertical story, 1080×1920 frame"),
+    ("Slide", "Presentation slide, 1920×1080 frame"),
+    ("Email", "Marketing email, 600 wide"),
+    ("Components", "Component sheet showing every variant and state, sized to content"),
+    ("Wireframe", "Low-fidelity grayscale wireframe"),
+];
+
+pub const STYLES: [&str; 10] = [
+    "Auto",
+    "Clean and minimal",
+    "Bold and colourful",
+    "Dark mode",
+    "Playful and friendly",
+    "Editorial",
+    "Corporate",
+    "Glassmorphism",
+    "Neo-brutalist",
+    "Retro 70s",
+];
+
+/// Quick actions: the label in the menu and the brief it fills in, to edit and then send.
+pub const ACTIONS: [(&str, &str); 11] = [
+    ("Rename layers", "Selection: rename every layer with clear, semantic names."),
+    ("Rewrite text", "Selection: rewrite the text to be clearer and more persuasive, keeping the length."),
+    ("Shorten text", "Selection: shorten the text by about half, keeping the meaning."),
+    ("Translate", "Selection: translate all text into <language>."),
+    ("Make variations", "Selection: make 3 variations of the selected frame beside it, each a different direction."),
+    ("Suggest prototype links", "Selection: list which buttons and navigation items should link to which frames, so I can wire them in the Prototype tab."),
+    ("Build design system", "Create a design system for this file: colour, type, spacing and radius tokens with Light and Dark modes, bind the existing layers to them, and a components frame with buttons, inputs, cards, navigation, modals and a type specimen as components."),
+    ("Make responsive versions", "Selection: create tablet (834) and mobile (390) versions of the selected desktop frame beside it, re-composed for each screen, not shrunk."),
+    ("Dark mode version", "Selection: make a dark-mode version of the selected frame beside it (switch the token mode if the file has Light/Dark tokens)."),
+    ("Wireframe first", "Make a greyscale wireframe of: <describe the page or app screen>. Real labels, boxes for images, no colour; layout and hierarchy only."),
+    ("Accessibility check", "Selection: check text contrast, text sizes and touch-target sizes; fix anything below WCAG AA and list what you changed."),
+];
+
+/// Starting points on the empty panel: tag, brief, format index.
+pub const EXAMPLES: [(&str, &str, usize); 4] = [
+    ("Mobile", "Onboarding for a plant-care app: welcome, pick your plants, watering reminders", 1),
+    ("Web", "Pricing page for a team notes app called Ledgerly: 3 tiers, FAQ and footer", 3),
+    ("Dashboard", "Operations dashboard for a 12-store coffee chain: sales today, busiest hours, low stock", 4),
+    ("Components", "Buttons: primary, secondary, ghost and destructive in 3 sizes with hover and disabled states", 9),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Menu {
     Chats,
     ChatActions,
+    Action,
+    Format,
+    Style,
     Backend,
     Model,
 }
@@ -141,6 +199,10 @@ pub enum Entry {
 #[derive(Default)]
 pub struct AiState {
     pub prompt: String,
+    pub format: usize,
+    pub style: usize,
+    /// Extra variations beyond the first (0 = one design).
+    pub more: u8,
     pub backend: Backend,
     /// Selected model per backend.
     pub model: [usize; 3],
@@ -205,6 +267,32 @@ impl AiState {
         self.run.is_some()
     }
 
+    pub fn variations(&self) -> u8 {
+        self.more + 1
+    }
+
+    /// The brief sent to the agent, with the chosen format, style and variations, and the chips
+    /// shown under it in the log.
+    fn compose(&self, brief: &str) -> (String, String) {
+        let (format_label, format_line) = FORMATS[self.format];
+        let mut lines = vec![brief.to_string()];
+        let mut opts: Vec<String> = vec![];
+        if !format_line.is_empty() {
+            lines.push(format!("Format: {format_line}."));
+            opts.push(format_label.into());
+        }
+        if self.style > 0 {
+            lines.push(format!("Style direction: {}.", STYLES[self.style]));
+            opts.push(STYLES[self.style].into());
+        }
+        let n = self.variations();
+        if n > 1 {
+            lines.push(format!("Make {n} variations as separate frames side by side, each a clearly different direction."));
+            opts.push(format!("{n} variations"));
+        }
+        (lines.join("\n"), opts.join(" \u{b7} "))
+    }
+
     /// Models for the current backend: (label, id passed to the CLI; empty = its default).
     pub fn models(&mut self) -> Vec<(String, String)> {
         match self.backend {
@@ -260,11 +348,12 @@ impl App {
         if brief.is_empty() || self.ai_panel.run.is_some() {
             return;
         }
+        let (prompt, opts) = self.ai_panel.compose(&brief);
         self.ai_panel.title_if_new(&brief);
         let (model_label, _) = self.ai_panel.model_choice();
         let note = (model_label.ends_with("(fast)") && brief.chars().count() > 400)
             .then(|| "Fast model: good for quick edits, but full pages come out simpler. Pick a larger model for big briefs.".to_string());
-        self.ai_panel.entries.push(Entry::Brief { text: brief.clone(), opts: String::new() });
+        self.ai_panel.entries.push(Entry::Brief { text: brief, opts });
         self.ai_panel.entries.push(Entry::Reply(Reply {
             note,
             model: None,
@@ -278,7 +367,7 @@ impl App {
         let reply = self.ai_panel.entries.len() - 1;
         self.ai_panel.stick_bottom = true;
         self.ai_panel.touch();
-        match self.ai_panel_start(ctx, &brief, reply) {
+        match self.ai_panel_start(ctx, &prompt, reply) {
             Ok(run) => {
                 self.ai_panel.run = Some(run);
                 self.ai_panel.prompt.clear();
@@ -323,11 +412,23 @@ impl App {
         let session = self.ai_panel.sessions[backend.index()].clone();
         let dir = std::env::temp_dir().join("desigma-ai");
         std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot prepare {}: {e}", dir.display()))?;
+        // The agent renders previews of its own work here to check them: in the library, where
+        // desigma-mcp may write. A launch always has a library; without one (tests), a scratch folder.
+        let previews = match &self.lib {
+            Some(lib) => lib.root().join("ai-previews"),
+            None => dir.join("previews"),
+        };
+        let _ = std::fs::create_dir_all(&previews);
+        let guide = GUIDE.replace("{{PREVIEWS}}", &previews.to_string_lossy().replace('\\', "/"));
+        // The guide goes with the first brief of a conversation; a resumed session already has it.
+        let with_guide = format!("{guide}\n\n# The user's brief\n\n{prompt}");
 
         let mut cmd = Command::new(program);
         cmd.args(lead);
-        match backend {
+        let input = match backend {
             Backend::Claude => {
+                let guide_path = dir.join("guide.md");
+                std::fs::write(&guide_path, &guide).map_err(|e| e.to_string())?;
                 let mcp_path = dir.join("mcp.json");
                 let mut server = json!({ "command": mcp.to_string_lossy(), "args": ["--workspace", workspace.to_string_lossy()] });
                 if let Some(f) = &bridge_file {
@@ -335,19 +436,18 @@ impl App {
                 }
                 std::fs::write(&mcp_path, json!({ "mcpServers": { "desigma": server } }).to_string()).map_err(|e| e.to_string())?;
                 // desigma's tools and file reading only: no shell, no edits outside the document.
-                cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--mcp-config"]).arg(&mcp_path).args([
-                    "--tools",
-                    "Read",
-                    "--allowedTools",
-                    "mcp__desigma",
-                    "Read",
-                ]);
+                cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--mcp-config"])
+                    .arg(&mcp_path)
+                    .arg("--append-system-prompt-file")
+                    .arg(&guide_path)
+                    .args(["--tools", "Read", "--allowedTools", "mcp__desigma", "Read"]);
                 if !model.is_empty() {
                     cmd.args(["--model", model.as_str()]);
                 }
                 if let Some(id) = &session {
                     cmd.args(["--resume", id.as_str()]);
                 }
+                prompt.to_string()
             }
             Backend::Codex => {
                 let lit = |s: &str| format!("'{s}'");
@@ -369,6 +469,11 @@ impl App {
                     cmd.args(["resume", id.as_str()]);
                 }
                 cmd.arg("-");
+                if session.is_some() {
+                    prompt.to_string()
+                } else {
+                    with_guide
+                }
             }
             Backend::Gemini => {
                 // Gemini reads MCP servers from the workspace's own .gemini/settings.json, so the
@@ -387,8 +492,10 @@ impl App {
                 if !model.is_empty() {
                     cmd.args(["--model", model.as_str()]);
                 }
+                // Gemini has no resume for one-shot runs: the guide goes with every brief.
+                with_guide
             }
-        }
+        };
         cmd.current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // The agents start their own tools (the MCP server, node): give them the complete PATH.
         if let Ok(path) = std::env::join_paths(search_dirs()) {
@@ -404,7 +511,6 @@ impl App {
         }
         let mut child = cmd.spawn().map_err(|e| format!("Could not start {}: {e}", backend.label()))?;
 
-        let input = prompt.to_string();
         if let Some(mut stdin) = child.stdin.take() {
             std::thread::spawn(move || {
                 let _ = stdin.write_all(input.as_bytes());
@@ -891,7 +997,11 @@ pub fn preset(app: &mut App) {
         // A real file: its saved chats load on the first frame.
         return;
     }
-    app.ai_panel.entries.push(Entry::Brief { text: "Membership card screen for a climbing gym called Crux Hall".into(), opts: String::new() });
+    app.ai_panel.format = 1;
+    app.ai_panel.style = 3;
+    app.ai_panel
+        .entries
+        .push(Entry::Brief { text: "Membership card screen for a climbing gym called Crux Hall".into(), opts: "Mobile screen \u{b7} Dark mode".into() });
     let steps = [
         ("desigma_get_document", json!({})),
         ("desigma_create_node", json!({"kind": "frame", "name": "Membership", "width": 390, "height": 844})),
@@ -971,5 +1081,26 @@ mod tests {
         let (verb, detail) = describe("desigma_create_node", &json!({"kind": "frame", "name": "Home", "width": 390.0, "height": 844.0}));
         assert_eq!((verb.as_str(), detail.as_str()), ("Create", "frame · Home  390×844"));
         assert_eq!(describe("desigma_batch", &json!({"operations": [{}, {}]})), ("Build".into(), "2 edits".into()));
+    }
+
+    #[test]
+    fn brief_carries_the_chosen_options() {
+        let ai = AiState { format: 1, style: 3, more: 2, ..Default::default() };
+        let (prompt, opts) = ai.compose("A login screen");
+        assert!(prompt.starts_with("A login screen\nFormat: Mobile app screen"), "{prompt}");
+        assert!(prompt.contains("Style direction: Dark mode.") && prompt.contains("Make 3 variations"), "{prompt}");
+        assert_eq!(opts, "Mobile screen \u{b7} Dark mode \u{b7} 3 variations");
+        let plain = AiState::default().compose("A login screen");
+        assert_eq!(plain, ("A login screen".to_string(), String::new()), "Auto adds nothing");
+    }
+
+    #[test]
+    fn the_guide_needs_no_tools_outside_desigma() {
+        // desigma is pure Rust: the guide may only name desigma's own tools and file reading.
+        assert!(!GUIDE.contains("assets_"), "the guide names a tool desigma does not ship");
+        assert!(GUIDE.contains("{{PREVIEWS}}"));
+        for quick in ACTIONS {
+            assert!(!quick.1.contains("ai-code"), "{}", quick.0);
+        }
     }
 }

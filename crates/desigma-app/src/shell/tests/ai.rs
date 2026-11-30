@@ -14,18 +14,20 @@ const BUILT_A_CARD: &str = r#"{"type":"system","subtype":"init","session_id":"s-
 {"type":"result","subtype":"success","is_error":false,"result":"Built a card."}
 "#;
 
-/// A stand-in agent in its own folder: it writes its arguments to `args.txt`, optionally waits,
-/// prints `out`, prints `err` on stderr and exits with `code`. Returns (script, folder).
+/// A stand-in agent in its own folder: it writes its arguments to `args.txt` and what it reads on
+/// stdin to `stdin.txt`, optionally waits, prints `out`, prints `err` on stderr and exits with
+/// `code`. Returns (script, folder).
 fn fake_agent(out: &str, err: &str, code: i32, wait: bool) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("desigma-ai-agent-{}", desigma_library::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
     let lines = dir.join("out.jsonl");
     std::fs::write(&lines, out).unwrap();
     let args = dir.join("args.txt");
+    let stdin = dir.join("stdin.txt");
     #[cfg(windows)]
     let script = {
         let script = dir.join("agent.cmd");
-        let mut body = format!("@echo off\r\necho %* > \"{}\"\r\n", args.display());
+        let mut body = format!("@echo off\r\necho %* > \"{}\"\r\nfindstr \"^\" > \"{}\"\r\n", args.display(), stdin.display());
         if wait {
             body.push_str("ping -n 30 127.0.0.1 >nul\r\n");
         }
@@ -41,7 +43,7 @@ fn fake_agent(out: &str, err: &str, code: i32, wait: bool) -> (PathBuf, PathBuf)
     let script = {
         use std::os::unix::fs::PermissionsExt;
         let script = dir.join("agent.sh");
-        let mut body = format!("#!/bin/sh\necho \"$@\" > '{}'\n", args.display());
+        let mut body = format!("#!/bin/sh\necho \"$@\" > '{}'\ncat > '{}'\n", args.display(), stdin.display());
         if wait {
             body.push_str("sleep 30\n");
         }
@@ -162,4 +164,19 @@ fn nothing_runs_without_a_brief() {
     assert!(!s.app().ai_panel.running());
     assert!(s.app().ai_panel.entries.is_empty());
     assert!(!dir.join("args.txt").exists(), "the agent was not started");
+}
+
+#[test]
+fn the_brief_goes_out_with_the_guide_and_the_chosen_options() {
+    let mut s = Sim::new();
+    let (agent, dir) = fake_agent(BUILT_A_CARD, "", 0, false);
+    s.shell.app.ai_panel.format = 1;
+    s.shell.app.ai_panel.style = 3;
+    design(&mut s, &agent, "A card");
+    finish(&mut s);
+    let args = args_of(&dir);
+    assert!(args.contains("--append-system-prompt-file"), "the designer guide goes with the brief: {args}");
+    let sent = std::fs::read_to_string(dir.join("stdin.txt")).unwrap_or_default();
+    assert!(sent.contains("A card") && sent.contains("Format: Mobile app screen") && sent.contains("Style direction: Dark mode."), "{sent}");
+    assert!(matches!(&s.app().ai_panel.entries[0], Entry::Brief { text, opts } if text == "A card" && opts.contains("Mobile screen")));
 }

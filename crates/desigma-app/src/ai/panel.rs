@@ -1,6 +1,6 @@
 //! The AI panel in the left sidebar: the conversation log above, the brief composer below.
 
-use super::{history, Backend, Entry, Menu, Reply, Status};
+use super::{history, Backend, Entry, Menu, Reply, Status, ACTIONS, EXAMPLES, FORMATS, STYLES};
 use crate::app::App;
 use crate::comments::ui::{button, submit_keys, text_box};
 use crate::icons::{self, Icon};
@@ -29,7 +29,7 @@ pub fn show(app: &mut App, ui: &mut Ui, area: Rect) {
     let w = area.width() - PAD * 2.0;
     let text_h = prompt_height(&p, &app.ai_panel.prompt, w);
     let missing = missing_note(app).map(|n| p.layout(n, theme::font_small(), theme::DANGER, w).size().y + GAP).unwrap_or(0.0);
-    let comp_h = PAD + text_h + GAP + ROW + GAP + missing + 2.0 + 32.0 + PAD;
+    let comp_h = PAD + (ROW + GAP) * 3.0 + text_h + GAP + ROW + GAP + missing + 2.0 + 32.0 + PAD;
     let comp = Rect::from_min_max(Pos2::new(area.left(), (area.bottom() - comp_h).max(area.top() + HEAD + 80.0)), area.max);
     let log_rect = Rect::from_min_max(Pos2::new(area.left(), area.top() + HEAD), Pos2::new(area.right(), comp.top()));
     log(app, ui, log_rect);
@@ -165,6 +165,7 @@ fn log(app: &mut App, ui: &mut Ui, rect: Rect) {
     let now = app.now;
     let x = rect.left() + PAD;
     let w = rect.width() - PAD * 2.0;
+    let mut picked = None;
     let entries = &app.ai_panel.entries;
     let content_h = clipped(ui, rect, |ui| {
         let p = ui.painter().clone();
@@ -174,7 +175,28 @@ fn log(app: &mut App, ui: &mut Ui, rect: Rect) {
             let g = p.layout(intro.into(), theme::font_body(), theme::TEXT_SECONDARY, w);
             let gh = g.size().y;
             p.galley(Pos2::new(x, y), g, theme::TEXT_SECONDARY);
-            y += gh;
+            y += gh + 14.0;
+            // Starter briefs: a click puts one in the box (with its format) to edit and send.
+            for (i, (tag, brief, _)) in EXAMPLES.iter().enumerate() {
+                let g = p.layout(brief.to_string(), theme::font_body(), theme::TEXT, w - 20.0);
+                let card = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, g.size().y + 34.0));
+                let hovered = if card.intersects(rect) {
+                    let r = ui.interact(card.intersect(rect), ui.id().with(("ai-example", i)), Sense::click());
+                    if r.clicked() {
+                        picked = Some(i);
+                    }
+                    r.hovered()
+                } else {
+                    false
+                };
+                p.rect_filled(card, theme::cr(theme::RADIUS_MEDIUM), if hovered { theme::BG_HOVER } else { theme::BG });
+                let edge = if hovered { theme::BORDER_SELECTED } else { theme::BORDER };
+                p.rect_stroke(card, theme::cr(theme::RADIUS_MEDIUM), Stroke::new(1.0, edge), StrokeKind::Inside);
+                p.text(Pos2::new(x + 10.0, y + 13.0), Align2::LEFT_CENTER, tag.to_uppercase(), theme::font_small(), theme::TEXT_TERTIARY);
+                let card_h = card.height();
+                p.galley(Pos2::new(x + 10.0, y + 24.0), g, theme::TEXT);
+                y += card_h + 8.0;
+            }
         } else {
             for e in entries {
                 y = match e {
@@ -187,6 +209,12 @@ fn log(app: &mut App, ui: &mut Ui, rect: Rect) {
     });
     app.ai_panel.log_h = content_h;
     scrollbar(ui, rect, app.ai_panel.scroll, content_h);
+    if let Some(i) = picked {
+        let (_, text, format) = EXAMPLES[i];
+        app.ai_panel.prompt = text.into();
+        app.ai_panel.format = format;
+        app.ai_panel.focus_prompt = true;
+    }
 }
 
 fn brief(p: &Painter, text: &str, opts: &str, x: f32, y: f32, w: f32) -> f32 {
@@ -292,6 +320,26 @@ fn composer(app: &mut App, ui: &mut Ui, rect: Rect, text_h: f32) {
     let mut y = rect.top() + PAD;
     let mut submit = false;
 
+    let qr = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, ROW));
+    if select(ui, qr, "action", "Quick action", "Choose\u{2026}", is_open(app, Menu::Action)).clicked() {
+        toggle(app, Menu::Action, qr);
+    }
+    y += ROW + GAP;
+
+    let fr = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, ROW));
+    if select(ui, fr, "format", "Format", FORMATS[app.ai_panel.format].0, is_open(app, Menu::Format)).clicked() {
+        toggle(app, Menu::Format, fr);
+    }
+    y += ROW + GAP;
+
+    let vw = 78.0;
+    let sr = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w - vw - GAP, ROW));
+    if select(ui, sr, "style", "Style", STYLES[app.ai_panel.style], is_open(app, Menu::Style)).clicked() {
+        toggle(app, Menu::Style, sr);
+    }
+    stepper(app, ui, Rect::from_min_size(Pos2::new(sr.right() + GAP, y), Vec2::new(vw, ROW)));
+    y += ROW + GAP;
+
     let tr = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, text_h));
     let id = Id::new("ai-prompt");
     let focus = std::mem::take(&mut app.ai_panel.focus_prompt);
@@ -308,12 +356,12 @@ fn composer(app: &mut App, ui: &mut Ui, rect: Rect, text_h: f32) {
 
     let bw = ((w - GAP) * 0.56).round();
     let br = Rect::from_min_size(Pos2::new(x, y), Vec2::new(bw, ROW));
-    if select(ui, br, "backend", app.ai_panel.backend.label(), is_open(app, Menu::Backend)).clicked() {
+    if select(ui, br, "backend", "", app.ai_panel.backend.label(), is_open(app, Menu::Backend)).clicked() {
         toggle(app, Menu::Backend, br);
     }
     let mr = Rect::from_min_size(Pos2::new(br.right() + GAP, y), Vec2::new(w - bw - GAP, ROW));
     let (model, _) = app.ai_panel.model_choice();
-    if select(ui, mr, "model", &model, is_open(app, Menu::Model)).clicked() {
+    if select(ui, mr, "model", "", &model, is_open(app, Menu::Model)).clicked() {
         toggle(app, Menu::Model, mr);
     }
     y += ROW + GAP;
@@ -347,8 +395,8 @@ fn composer(app: &mut App, ui: &mut Ui, rect: Rect, text_h: f32) {
     }
 }
 
-/// A dropdown field: the value and a chevron.
-fn select(ui: &mut Ui, rect: Rect, key: &str, value: &str, open: bool) -> egui::Response {
+/// A dropdown field: an optional small label, the value, a chevron.
+fn select(ui: &mut Ui, rect: Rect, key: &str, label: &str, value: &str, open: bool) -> egui::Response {
     let resp = ui.interact(rect, ui.id().with(("ai-select", key)), Sense::click());
     let p = ui.painter();
     if open || resp.hovered() {
@@ -356,11 +404,32 @@ fn select(ui: &mut Ui, rect: Rect, key: &str, value: &str, open: bool) -> egui::
     }
     let edge = if open { theme::BORDER_SELECTED } else { theme::BORDER };
     p.rect_stroke(rect, theme::cr(theme::RADIUS_MEDIUM), Stroke::new(1.0, edge), StrokeKind::Inside);
-    let tx = rect.left() + 8.0;
+    let mut tx = rect.left() + 8.0;
+    if !label.is_empty() {
+        p.text(Pos2::new(tx, rect.center().y), Align2::LEFT_CENTER, label, theme::font_small(), theme::TEXT_TERTIARY);
+        tx += widgets::text_width(p, label, &theme::font_small()) + 6.0;
+    }
     let shown = widgets::elide(p, value, &theme::font_body(), (rect.right() - 22.0 - tx).max(0.0));
     p.text(Pos2::new(tx, rect.center().y), Align2::LEFT_CENTER, shown, theme::font_body(), theme::TEXT);
     crate::icons::paint(p, crate::icons::Icon::ChevronDown, Pos2::new(rect.right() - 12.0, rect.center().y), 12.0, theme::ICON_SECONDARY);
     resp
+}
+
+/// Number of variations, 1–6.
+fn stepper(app: &mut App, ui: &mut Ui, r: Rect) {
+    ui.painter().rect_stroke(r, theme::cr(theme::RADIUS_MEDIUM), Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
+    let n = app.ai_panel.variations();
+    let minus = Rect::from_min_size(r.min, Vec2::new(24.0, r.height()));
+    let plus = Rect::from_min_size(Pos2::new(r.right() - 24.0, r.top()), Vec2::new(24.0, r.height()));
+    if widgets::icon_button(ui, minus, "ai-var-minus", Icon::Minus, false, "Fewer variations").clicked() && n > 1 {
+        app.ai_panel.more -= 1;
+    }
+    if widgets::icon_button(ui, plus, "ai-var-plus", Icon::Plus, false, "More variations").clicked() && n < 6 {
+        app.ai_panel.more += 1;
+    }
+    let mid = Rect::from_min_max(Pos2::new(minus.right(), r.top()), Pos2::new(plus.left(), r.bottom()));
+    ui.painter().text(mid.center(), Align2::CENTER_CENTER, format!("{}\u{d7}", app.ai_panel.variations()), theme::font_body(), theme::TEXT);
+    ui.interact(mid, ui.id().with("ai-variations"), Sense::hover()).on_hover_text("Variations: how many different designs to make, side by side");
 }
 
 fn is_open(app: &App, menu: Menu) -> bool {
@@ -378,6 +447,9 @@ fn menus(app: &mut App, ui: &mut Ui) {
     let chat_ids: Vec<String> = app.ai_panel.sorted_chats().iter().map(|c| c.id.clone()).collect();
     let (labels, current): (Vec<String>, usize) = match menu {
         Menu::Chats | Menu::ChatActions => (vec![], usize::MAX),
+        Menu::Action => (ACTIONS.iter().map(|a| a.0.to_string()).collect(), usize::MAX),
+        Menu::Format => (FORMATS.iter().map(|f| f.0.to_string()).collect(), app.ai_panel.format),
+        Menu::Style => (STYLES.iter().map(|s| s.to_string()).collect(), app.ai_panel.style),
         Menu::Backend => {
             (Backend::ALL.iter().map(|b| if b.installed() { b.label().to_string() } else { format!("{} (not installed)", b.label()) }).collect(), backend)
         }
@@ -425,6 +497,12 @@ fn menus(app: &mut App, ui: &mut Ui) {
                     1 => app.ai_panel.toggle_pin(),
                     _ => app.ai_panel.confirm_delete = true,
                 },
+                Menu::Action => {
+                    app.ai_panel.prompt = ACTIONS[i].1.to_string();
+                    app.ai_panel.focus_prompt = true;
+                }
+                Menu::Format => app.ai_panel.format = i,
+                Menu::Style => app.ai_panel.style = i,
                 Menu::Backend => app.ai_panel.backend = Backend::ALL[i],
                 Menu::Model => app.ai_panel.model[backend] = i,
             }

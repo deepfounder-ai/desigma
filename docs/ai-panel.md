@@ -27,6 +27,13 @@ desigma looks for the agent on `PATH`, also in the saved user and system `PATH` 
 
 desigma never handles an API key: each agent runs on its own login.
 
+## Briefs
+
+- **Format** adds the frame size to the brief (mobile 390×844, desktop web page 1440 wide, dashboard, social post, slide, email, component sheet, wireframe…), **Style** a direction (clean, bold, dark, editorial, glass, neo-brutalist…), and the **×** stepper asks for up to six variations side by side. Auto adds nothing.
+- **Quick action** fills the box with a ready brief to edit and send: rename layers, rewrite, shorten or translate text, make variations, suggest prototype links, build a design system, responsive versions, a dark-mode version, a wireframe first, an accessibility check. The ones that start with "Selection:" work on the layers selected in the editor.
+- On an empty panel, four starter briefs show what a good brief looks like; a click puts one in the box.
+- With every new conversation the agent also gets a designer guide (`crates/desigma-app/src/ai/guide.md`): pick an art direction before drawing, build with auto layout and batched edits, draw icons and charts as SVG rather than faking images, and check each frame by exporting a preview into the library's `ai-previews/` folder and reading it back.
+
 ## Chats
 
 Conversations are kept per design file, in the library's `ai-chats/` folder, several per file. The title at the top of the panel lists this file's chats: start a new one with **+**, and rename, pin or delete the open one with **⋯**. A chat is named after its first brief. A run that was cut short by closing desigma reopens marked Stopped. A document that was never saved keeps its chat in memory only.
