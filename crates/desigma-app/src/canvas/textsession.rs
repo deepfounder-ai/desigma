@@ -377,11 +377,15 @@ pub fn insert_text(app: &mut App, s: &str, kind: EditKind) {
     let typing = app.canvas.text.as_mut().and_then(|x| x.typing.take());
     let Some(sess) = app.canvas.text.as_ref() else { return };
     let new_word = props_of(app).is_some_and(|(t, _)| te::starts_new_word(&t.content, sess.range().start, &s)) || s.contains('\n');
+    let autoformat = kind == EditKind::Typing;
     edit_props(app, Some((kind, new_word)), |t, caret, anchor| {
         let r = (*caret).min(*anchor)..(*caret).max(*anchor);
         let end = richtext::splice(t, r, &s, typing.clone());
         *caret = end;
         *anchor = end;
+        if autoformat && richtext::autoformat_list(t, caret) {
+            *anchor = *caret;
+        }
     });
     if let Some(sess) = app.canvas.text.as_mut() {
         sess.goal_x = None;
@@ -932,6 +936,39 @@ mod tests {
         set_sel(&mut app, 0, 0, false);
         text_command(&mut app, TextCmd::List(ListKind::Bullet));
         assert_eq!(kinds(&app, id), vec![None, Some((ListKind::Bullet, 0)), None]);
+    }
+
+    #[test]
+    fn typed_list_prefixes_autoformat() {
+        let (mut app, id) = app_with_text("");
+        insert_text(&mut app, "- ", EditKind::Typing);
+        assert_eq!(text_of(&app, id).content, "", "the bullet prefix becomes a marker");
+        assert_eq!(kinds(&app, id), vec![Some((ListKind::Bullet, 0))]);
+        insert_text(&mut app, "one", EditKind::Typing);
+        key(&mut app, egui::Key::Enter, false, false);
+        assert_eq!(kinds(&app, id), vec![Some((ListKind::Bullet, 0)); 2], "Enter continues the typed list");
+
+        let (mut app, id) = app_with_text("");
+        for ch in ["1", ".", " "] {
+            insert_text(&mut app, ch, EditKind::Typing);
+        }
+        assert_eq!(text_of(&app, id).content, "");
+        assert_eq!(kinds(&app, id), vec![Some((ListKind::Numbered, 0))], "space completes the prefix");
+
+        let (mut app, id) = app_with_text("");
+        insert_text(&mut app, "* ", EditKind::Typing);
+        assert_eq!(kinds(&app, id), vec![Some((ListKind::Bullet, 0))]);
+
+        // Only at the start of a paragraph, and only for typed text.
+        let (mut app, id) = app_with_text("see");
+        set_sel(&mut app, 3, 3, false);
+        insert_text(&mut app, " - ", EditKind::Typing);
+        assert_eq!(text_of(&app, id).content, "see - ");
+        assert!(text_of(&app, id).lists.is_empty());
+        let (mut app, id) = app_with_text("");
+        insert_text(&mut app, "- ", EditKind::Other);
+        assert_eq!(text_of(&app, id).content, "- ");
+        assert!(text_of(&app, id).lists.is_empty(), "paste keeps the literal prefix");
     }
 
     #[test]

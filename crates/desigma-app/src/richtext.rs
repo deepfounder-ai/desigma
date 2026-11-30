@@ -337,6 +337,38 @@ pub fn toggle_list(t: &mut TextProps, range: Range<usize>, kind: ListKind) {
     t.set_paragraph_lists(&items);
 }
 
+/// Turns a literal list prefix just typed at the start of a paragraph into a
+/// real list item: `- `, `* `, `+ ` or `1. `. The caret must sit right after
+/// the prefix and the paragraph must not already be a list item. Returns
+/// whether the text changed.
+pub fn autoformat_list(t: &mut TextProps, caret: &mut usize) -> bool {
+    let paras = desigma_doc::paragraph_ranges(&t.content);
+    let i = desigma_doc::paragraph_index(&t.content, *caret);
+    let Some(p) = paras.get(i) else { return false };
+    let line = &t.content[p.clone()];
+    let (kind, len) = if line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ") {
+        (ListKind::Bullet, 2)
+    } else {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 || digits > 4 || !line[digits..].starts_with(". ") {
+            return false;
+        }
+        (ListKind::Numbered, digits + 2)
+    };
+    if *caret != p.start + len {
+        return false;
+    }
+    let mut items = t.paragraph_lists();
+    if items.get(i).copied().flatten().is_some() {
+        return false;
+    }
+    splice(t, p.start..p.start + len, "", None);
+    items[i] = Some(ListItem { kind, level: 0 });
+    t.set_paragraph_lists(&items);
+    *caret -= len;
+    true
+}
+
 /// Indents (`delta` > 0) or outdents list items touched by `range`. Paragraphs that are not list
 /// items are left alone. Returns whether anything changed.
 pub fn change_level(t: &mut TextProps, range: Range<usize>, delta: i8) -> bool {
