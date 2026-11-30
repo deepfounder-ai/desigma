@@ -89,10 +89,13 @@ pub fn refresh(lib: &Library, file: &str, doc: &Document) -> bool {
     }
 }
 
-/// Renders and stores the thumbnail on a background thread (saving must not stutter).
-pub fn refresh_in_background(lib: Library, file: String, doc: Document) {
+/// Renders the thumbnail now and writes it on a background thread. The
+/// document is borrowed, so a large file does not need a second full copy just
+/// to keep the worker alive; the render is the same work the worker used to do.
+pub fn refresh_in_background(lib: Library, file: String, doc: &Document) {
+    let Some(png) = thumbnail_png(doc) else { return };
     std::thread::spawn(move || {
-        refresh(&lib, &file, &doc);
+        let _ = lib.set_thumbnail(&file, &png);
     });
 }
 

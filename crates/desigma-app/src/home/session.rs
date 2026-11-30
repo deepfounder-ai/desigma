@@ -151,7 +151,8 @@ impl App {
         self.home = None;
         self.ui.menu = None;
         if needs_thumb {
-            thumb::refresh_in_background(lib, entry.id, self.export_doc().into_owned());
+            let doc = self.export_doc();
+            thumb::refresh_in_background(lib, entry.id, &doc);
         }
     }
 
@@ -249,7 +250,8 @@ impl App {
         lib.save_file_doc(&lf.id, &self.doc).map_err(|e| format!("Cannot save: {e}"))?;
         self.autosave.saved_hash = hash;
         self.autosave.changed_at = None;
-        thumb::refresh_in_background(lib, lf.id, self.export_doc().into_owned());
+        let doc = self.export_doc();
+        thumb::refresh_in_background(lib, lf.id, &doc);
         Ok(true)
     }
 
@@ -344,7 +346,8 @@ impl App {
                 self.autosave = Autosave { seen_rev: self.canvas.tiles.rev(), saved_hash: doc_hash(&self.doc), ..Default::default() };
                 self.history_open_file();
                 self.file_path = None;
-                thumb::refresh_in_background(lib, e.id, self.export_doc().into_owned());
+                let doc = self.export_doc();
+                thumb::refresh_in_background(lib, e.id, &doc);
                 self.show_toast(format!("Saved to {project_name}"), false);
             }
             Err(e) => self.show_toast(format!("Cannot save to the library: {e}"), true),
@@ -360,7 +363,7 @@ impl App {
             match lib.import_file(p, project, folder) {
                 Ok((e, doc)) => {
                     ok += 1;
-                    thumb::refresh_in_background(lib.clone(), e.id, doc);
+                    thumb::refresh_in_background(lib.clone(), e.id, &doc);
                 }
                 Err(e) => last_err = Some(format!("{}: {e}", p.file_name().and_then(|n| n.to_str()).unwrap_or("file"))),
             }
