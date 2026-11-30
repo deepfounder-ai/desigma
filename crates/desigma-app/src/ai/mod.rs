@@ -6,6 +6,7 @@
 //! presses Design; the agent is found on `PATH`; its tools are limited to desigma's own plus file
 //! reading; and nothing is installed or registered: each run passes its own MCP configuration.
 
+pub mod history;
 pub mod panel;
 
 use crate::app::{App, RailItem};
@@ -83,6 +84,8 @@ const GEMINI_MODELS: [(&str, &str); 4] = [
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Menu {
+    Chats,
+    ChatActions,
     Backend,
     Model,
 }
@@ -148,6 +151,18 @@ pub struct AiState {
     pub stick_bottom: bool,
     pub focus_prompt: bool,
     pub menu: Option<(Menu, egui::Rect)>,
+    /// All chats of the open design file (see `history`); the open one is `chat_id`.
+    pub chats: Vec<history::Chat>,
+    pub chat_id: String,
+    pub loaded: Option<history::FileKey>,
+    /// Identity of the file whose chats are loaded (library file id or path).
+    loaded_ident: Option<String>,
+    history_ready: bool,
+    dirty: bool,
+    last_save: f64,
+    pub renaming: bool,
+    pub rename_text: String,
+    pub confirm_delete: bool,
     /// Height of the log content last frame (for scrolling).
     pub log_h: f32,
     run: Option<Run>,
@@ -221,6 +236,14 @@ impl AiState {
         }
         self.backend.installed()
     }
+
+    /// Starts a new chat in this file; earlier chats stay in the chat menu.
+    pub fn new_chat(&mut self) {
+        if self.run.is_none() {
+            self.start_chat();
+            self.save();
+        }
+    }
 }
 
 impl App {
@@ -237,6 +260,7 @@ impl App {
         if brief.is_empty() || self.ai_panel.run.is_some() {
             return;
         }
+        self.ai_panel.title_if_new(&brief);
         let (model_label, _) = self.ai_panel.model_choice();
         let note = (model_label.ends_with("(fast)") && brief.chars().count() > 400)
             .then(|| "Fast model: good for quick edits, but full pages come out simpler. Pick a larger model for big briefs.".to_string());
@@ -253,10 +277,12 @@ impl App {
         }));
         let reply = self.ai_panel.entries.len() - 1;
         self.ai_panel.stick_bottom = true;
+        self.ai_panel.touch();
         match self.ai_panel_start(ctx, &brief, reply) {
             Ok(run) => {
                 self.ai_panel.run = Some(run);
                 self.ai_panel.prompt.clear();
+                self.ai_panel.save();
             }
             Err(e) => {
                 if let Some(Entry::Reply(r)) = self.ai_panel.entries.get_mut(reply) {
@@ -418,11 +444,35 @@ impl App {
                 r.status = Status::Stopped;
                 r.seconds = Some(self.now - r.started);
             }
+            self.ai_panel.touch();
+            self.ai_panel.save();
+        }
+    }
+
+    /// Loads the chats of the file now open; saves progress every few seconds and at the end of a run.
+    fn sync_history(&mut self) {
+        let ident = self.lib_file.as_ref().map(|f| format!("lib:{}", f.id)).or_else(|| self.file_path.as_ref().map(|p| format!("path:{}", p.display())));
+        if !self.ai_panel.history_ready || ident != self.ai_panel.loaded_ident {
+            if self.ai_panel.run.is_some() {
+                self.ai_panel_stop();
+            }
+            if self.ai_panel.history_ready {
+                self.ai_panel.save();
+            }
+            let key = history::file_key(self);
+            self.ai_panel.load(key);
+            self.ai_panel.loaded_ident = ident;
+        }
+        if self.ai_panel.dirty && (self.ai_panel.run.is_none() || self.now - self.ai_panel.last_save > 3.0) {
+            self.ai_panel.touch();
+            self.ai_panel.save();
+            self.ai_panel.last_save = self.now;
         }
     }
 
     /// Applies the agent's progress; called every frame (also while the window is minimized).
     pub fn poll_ai(&mut self, ctx: &egui::Context) {
+        self.sync_history();
         // A run needs live editing: if it was switched off mid-run, switch it back on.
         if self.ai_panel.run.is_some() && self.bridge.bridge.is_none() && self.home.is_none() {
             let _ = self.start_bridge(ctx);
@@ -472,6 +522,7 @@ impl App {
                 Event::Eof => run.eof = true,
             }
             ai.stick_bottom = true;
+            ai.dirty = true;
         }
         if !run.eof {
             return;
@@ -494,6 +545,10 @@ impl App {
         }
         reply.seconds = Some(now - reply.started);
         ai.run = None;
+        // Save the finished run right away; no further frame may come until the user moves.
+        ai.touch();
+        ai.save();
+        ai.last_save = now;
     }
 }
 
@@ -832,6 +887,10 @@ fn codex_models() -> Vec<(String, String)> {
 pub fn preset(app: &mut App) {
     app.open_ai();
     app.ai_panel.focus_prompt = false;
+    if app.lib_file.is_some() || app.file_path.is_some() {
+        // A real file: its saved chats load on the first frame.
+        return;
+    }
     app.ai_panel.entries.push(Entry::Brief { text: "Membership card screen for a climbing gym called Crux Hall".into(), opts: String::new() });
     let steps = [
         ("desigma_get_document", json!({})),
@@ -862,6 +921,12 @@ pub fn preset(app: &mut App) {
     }));
     app.ai_panel.prompt = "Now a class schedule screen in the same style".into();
     app.ai_panel.stick_bottom = true;
+    // An unsaved document has no stored chats: keep the sample as this session's chat.
+    let entries = std::mem::take(&mut app.ai_panel.entries);
+    app.ai_panel.history_ready = true;
+    app.ai_panel.start_chat();
+    app.ai_panel.entries = entries;
+    app.ai_panel.title_if_new("Membership card screen for a climbing gym called Crux Hall");
 }
 
 #[cfg(test)]

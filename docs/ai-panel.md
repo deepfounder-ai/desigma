@@ -23,6 +23,10 @@ desigma looks for the agent on `PATH`, also in the saved user and system `PATH` 
   - Codex runs in its read-only sandbox, with only desigma's tools pre-approved for the run.
   - Gemini CLI runs with its shell, web, file-writing and memory tools excluded.
 - What the agent does streams into the panel as steps (Create, Lay out, Draw, Set type…) with its final reply. **Stop** ends the agent and everything it started.
-- A follow-up in the same conversation resumes the agent's session (Claude Code and Codex), so "make the header darker" edits the same design.
+- A follow-up in the same conversation resumes the agent's session (Claude Code and Codex), so "make the header darker" edits the same design, also after desigma restarts.
 
 desigma never handles an API key: each agent runs on its own login.
+
+## Chats
+
+Conversations are kept per design file, in the library's `ai-chats/` folder, several per file. The title at the top of the panel lists this file's chats: start a new one with **+**, and rename, pin or delete the open one with **⋯**. A chat is named after its first brief. A run that was cut short by closing desigma reopens marked Stopped. A document that was never saved keeps its chat in memory only.

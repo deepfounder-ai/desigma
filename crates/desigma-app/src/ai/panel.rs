@@ -1,8 +1,9 @@
 //! The AI panel in the left sidebar: the conversation log above, the brief composer below.
 
-use super::{Backend, Entry, Menu, Reply, Status};
+use super::{history, Backend, Entry, Menu, Reply, Status};
 use crate::app::App;
 use crate::comments::ui::{button, submit_keys, text_box};
+use crate::icons::{self, Icon};
 use crate::panels::{clipped, scrollbar, wheel_scroll};
 use crate::theme;
 use crate::widgets;
@@ -41,20 +42,98 @@ pub fn show(app: &mut App, ui: &mut Ui, area: Rect) {
     }
 }
 
-/// The panel's title and the live-editing state.
+/// The open chat's title (click for this file's chats), new chat and chat actions, then the
+/// live-editing state, or the rename field and the delete confirmation.
 fn header(app: &mut App, ui: &mut Ui, area: Rect) {
-    let p = ui.painter();
+    let p = ui.painter().clone();
     let x0 = area.left() + theme::PANEL_PADDING_X;
-    p.text(Pos2::new(x0, area.top() + 8.0 + theme::PANEL_ACTION_BUTTON / 2.0), Align2::LEFT_CENTER, "AI", theme::font_body_strong(), theme::TEXT);
-    let live = if app.ai_panel.running() {
-        "Building in this file\u{2026}"
-    } else if app.bridge.bridge.is_some() {
-        "Live editing on"
+    let btn = theme::PANEL_ACTION_BUTTON;
+    let more = Rect::from_min_size(Pos2::new(area.right() - theme::PANEL_ACTION_RIGHT_PAD - btn, area.top() + 8.0), Vec2::splat(btn));
+    let plus = more.translate(Vec2::new(-btn - 2.0, 0.0));
+    let title_rect = Rect::from_min_max(Pos2::new(x0 - 6.0, area.top() + 8.0), Pos2::new(plus.left() - 4.0, area.top() + 8.0 + btn));
+    let running = app.ai_panel.running();
+    let corner = theme::cr(theme::RADIUS_MEDIUM);
+
+    if app.ai_panel.renaming {
+        let id = Id::new("ai-chat-rename");
+        let seen = id.with("seen");
+        p.rect_filled(title_rect, corner, theme::BG_SECONDARY);
+        p.rect_stroke(title_rect, corner, Stroke::new(1.0, theme::BORDER_SELECTED), StrokeKind::Inside);
+        let te = egui::TextEdit::singleline(&mut app.ai_panel.rename_text)
+            .id(id)
+            .font(theme::font_body_strong())
+            .text_color(theme::TEXT)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 5)))
+            .desired_width(title_rect.width());
+        let resp = clipped(ui, title_rect, |ui| ui.put(title_rect, te));
+        if !ui.data(|d| d.get_temp::<bool>(seen).unwrap_or(false)) {
+            resp.request_focus();
+            ui.data_mut(|d| d.insert_temp(seen, true));
+        }
+        let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        if esc || enter || resp.lost_focus() {
+            if !esc {
+                let title = app.ai_panel.rename_text.clone();
+                app.ai_panel.rename_chat(&title);
+            }
+            app.ai_panel.renaming = false;
+            ui.data_mut(|d| d.remove_temp::<bool>(seen));
+        }
     } else {
-        "Live editing turns on when you send a brief"
-    };
-    let line = widgets::elide(p, live, &theme::font_small(), area.width() - theme::PANEL_PADDING_X * 2.0);
-    p.text(Pos2::new(x0, area.top() + 44.0), Align2::LEFT_CENTER, line, theme::font_small(), theme::TEXT_TERTIARY);
+        let title = app.ai_panel.current_chat().map(|c| c.title.clone()).unwrap_or_else(|| history::UNTITLED.to_string());
+        let r = ui.interact(title_rect, ui.id().with("ai-chat-title"), Sense::click());
+        if r.hovered() || is_open(app, Menu::Chats) {
+            p.rect_filled(title_rect, corner, theme::BG_HOVER);
+        }
+        let font = theme::font_body_strong();
+        let shown = widgets::elide(&p, &title, &font, title_rect.width() - 30.0);
+        let tw = widgets::text_width(&p, &shown, &font);
+        p.text(Pos2::new(x0, title_rect.center().y), Align2::LEFT_CENTER, &shown, font, theme::TEXT);
+        icons::paint(&p, Icon::ChevronDown, Pos2::new(x0 + tw + 10.0, title_rect.center().y), 12.0, theme::ICON_SECONDARY);
+        if r.on_hover_text("Chats in this file").clicked() {
+            toggle(app, Menu::Chats, title_rect);
+        }
+    }
+    if widgets::icon_button(ui, plus, "ai-new-chat", Icon::Plus, false, "New chat (earlier chats stay in the list)").clicked() && !running {
+        app.ai_panel.new_chat();
+    }
+    if crate::comments::ui::dots_button(ui, more, "ai-chat-more", "Rename, pin or delete this chat").clicked() {
+        toggle(app, Menu::ChatActions, more);
+    }
+
+    let y = area.top() + 44.0;
+    if app.ai_panel.confirm_delete {
+        p.text(Pos2::new(x0, y), Align2::LEFT_CENTER, "Delete this chat?", theme::font_small_strong(), theme::TEXT);
+        let yes = Rect::from_min_size(Pos2::new(area.right() - 118.0, y - 10.0), Vec2::new(54.0, 20.0));
+        let no = Rect::from_min_size(Pos2::new(area.right() - 60.0, y - 10.0), Vec2::new(50.0, 20.0));
+        if small_link(ui, yes, "ai-delete-yes", "Delete", theme::DANGER).clicked() {
+            app.ai_panel.delete_chat();
+        }
+        if small_link(ui, no, "ai-delete-no", "Cancel", theme::TEXT_SECONDARY).clicked() {
+            app.ai_panel.confirm_delete = false;
+        }
+    } else {
+        let chats = app.ai_panel.chats.iter().filter(|c| !c.entries.is_empty()).count();
+        let live = if running {
+            "Building in this file\u{2026}"
+        } else if app.bridge.bridge.is_some() {
+            "Live editing on"
+        } else {
+            "Live editing turns on when you send a brief"
+        };
+        let line = if chats > 1 { format!("{live} \u{b7} {chats} chats in this file") } else { live.to_string() };
+        let line = widgets::elide(&p, &line, &theme::font_small(), area.width() - theme::PANEL_PADDING_X * 2.0);
+        p.text(Pos2::new(x0, y), Align2::LEFT_CENTER, line, theme::font_small(), theme::TEXT_TERTIARY);
+    }
+}
+
+fn small_link(ui: &mut Ui, rect: Rect, key: &str, label: &str, color: Color32) -> egui::Response {
+    let r = ui.interact(rect, ui.id().with(key), Sense::click());
+    if r.hovered() {
+        ui.painter().rect_filled(rect, theme::cr(theme::RADIUS_MEDIUM), theme::BG_HOVER);
+    }
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, theme::font_small_strong(), color);
+    r
 }
 
 fn prompt_height(p: &Painter, text: &str, w: f32) -> f32 {
@@ -295,7 +374,10 @@ fn toggle(app: &mut App, menu: Menu, anchor: Rect) {
 fn menus(app: &mut App, ui: &mut Ui) {
     let Some((menu, anchor)) = app.ai_panel.menu else { return };
     let backend = app.ai_panel.backend.index();
+    let running = app.ai_panel.running();
+    let chat_ids: Vec<String> = app.ai_panel.sorted_chats().iter().map(|c| c.id.clone()).collect();
     let (labels, current): (Vec<String>, usize) = match menu {
+        Menu::Chats | Menu::ChatActions => (vec![], usize::MAX),
         Menu::Backend => {
             (Backend::ALL.iter().map(|b| if b.installed() { b.label().to_string() } else { format!("{} (not installed)", b.label()) }).collect(), backend)
         }
@@ -305,11 +387,44 @@ fn menus(app: &mut App, ui: &mut Ui) {
             (models.into_iter().map(|(label, _)| label).collect(), current)
         }
     };
-    let items: Vec<MenuItem> = labels.into_iter().enumerate().map(|(i, l)| MenuItem::new(l).checked(i == current)).collect();
+    let items: Vec<MenuItem> = match menu {
+        Menu::Chats => {
+            let mut v = vec![MenuItem::new("New chat").disabled(running)];
+            for c in app.ai_panel.sorted_chats() {
+                let when = history::ago(c.updated);
+                let note = if c.pinned { format!("Pinned \u{b7} {when}") } else { when };
+                v.push(MenuItem::new(c.title.clone()).checked(c.id == app.ai_panel.chat_id).shortcut(&note).disabled(running && c.id != app.ai_panel.chat_id));
+            }
+            v
+        }
+        Menu::ChatActions => {
+            let pinned = app.ai_panel.current_chat().is_some_and(|c| c.pinned);
+            vec![MenuItem::new("Rename chat"), MenuItem::new(if pinned { "Unpin" } else { "Pin to top" }), MenuItem::new("Delete chat").disabled(running)]
+        }
+        _ => labels.into_iter().enumerate().map(|(i, l)| MenuItem::new(l).checked(i == current)).collect(),
+    };
     let pos = anchor.left_bottom() + Vec2::new(0.0, 4.0);
     match popup_menu(ui.ctx(), Id::new(("ai-menu", menu as u8)), pos, anchor.width(), &items, Some(anchor)) {
         MenuResult::Picked(i) => {
             match menu {
+                Menu::Chats => {
+                    if i == 0 {
+                        app.ai_panel.new_chat();
+                    } else if let Some(id) = chat_ids.get(i - 1) {
+                        if !running {
+                            app.ai_panel.open_chat(id);
+                            app.ai_panel.save();
+                        }
+                    }
+                }
+                Menu::ChatActions => match i {
+                    0 => {
+                        app.ai_panel.rename_text = app.ai_panel.current_chat().map(|c| c.title.clone()).unwrap_or_default();
+                        app.ai_panel.renaming = true;
+                    }
+                    1 => app.ai_panel.toggle_pin(),
+                    _ => app.ai_panel.confirm_delete = true,
+                },
                 Menu::Backend => app.ai_panel.backend = Backend::ALL[i],
                 Menu::Model => app.ai_panel.model[backend] = i,
             }
