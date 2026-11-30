@@ -1,12 +1,18 @@
 //! File thumbnails: rendering the first frame to a PNG, and the texture cache the home screen draws from.
 
-use desigma_doc::{Document, DocumentKind, NodeId};
+use desigma_doc::{Document, DocumentKind, Effect, Node, NodeId, NodeKind, Paint, PaintKind};
 use desigma_library::Library;
 use std::collections::HashMap;
 use std::time::SystemTime;
 
 /// Longest edge of a stored thumbnail in pixels.
 pub const THUMB_PX: f32 = 480.0;
+
+/// A thumbnail is cosmetic; skip it when the first frame is this large or this
+/// full of effects/images. Plain nodes are cheap (65k render in ~135 ms); the
+/// heavy cap catches covers whose cost is per effect or image, not per node.
+const THUMB_MAX_NODES: usize = 100_000;
+const THUMB_MAX_HEAVY: usize = 2_000;
 
 /// The node a thumbnail shows: the first top-level frame of the first page, else its first layer.
 pub fn thumbnail_node(doc: &Document) -> Option<NodeId> {
@@ -64,13 +70,56 @@ fn board_thumbnail_png(doc: &Document) -> Option<Vec<u8>> {
     out.encode_png().ok()
 }
 
+/// `(nodes, heavy nodes)` in the subtree; heavy means masks, visible effects or
+/// image paints, which dominate render cost.
+fn thumbnail_cost(doc: &Document, root: NodeId) -> (usize, usize) {
+    let (mut nodes, mut heavy) = (0, 0);
+    doc.walk(root, |n, _| {
+        nodes += 1;
+        if thumbnail_heavy(n) {
+            heavy += 1;
+        }
+    });
+    (nodes, heavy)
+}
+
+fn thumbnail_heavy(n: &Node) -> bool {
+    if n.is_mask || n.effects.iter().any(Effect::visible) {
+        return true;
+    }
+    let image = |p: &Paint| p.visible && matches!(p.kind, PaintKind::Image { .. });
+    if n.fills.iter().any(image) || n.stroke.paints.iter().any(image) {
+        return true;
+    }
+    match &n.kind {
+        NodeKind::Text(t) => t.style.fills.iter().any(image) || t.runs.iter().any(|r| r.style.fills.iter().any(image)),
+        _ => false,
+    }
+}
+
+fn within_thumbnail_budget(doc: &Document, root: NodeId, max_nodes: usize, max_heavy: usize) -> bool {
+    let (nodes, heavy) = thumbnail_cost(doc, root);
+    nodes <= max_nodes && heavy <= max_heavy
+}
+
 /// PNG bytes of the document's thumbnail, scaled to fit [`THUMB_PX`]; `None` for an empty document.
 /// A board shows its whole first page on the dotted canvas instead of one frame.
 pub fn thumbnail_png(doc: &Document) -> Option<Vec<u8>> {
+    thumbnail_png_with_budget(doc, THUMB_MAX_NODES, THUMB_MAX_HEAVY)
+}
+
+fn thumbnail_png_with_budget(doc: &Document, max_nodes: usize, max_heavy: usize) -> Option<Vec<u8>> {
     if doc.kind == DocumentKind::Board {
+        let page = *doc.pages.first()?;
+        if !within_thumbnail_budget(doc, page, max_nodes, max_heavy) {
+            return None;
+        }
         return board_thumbnail_png(doc);
     }
     let id = thumbnail_node(doc)?;
+    if !within_thumbnail_budget(doc, id, max_nodes, max_heavy) {
+        return None;
+    }
     let size = doc.get(id)?.size;
     let longest = size.x.max(size.y);
     if !longest.is_finite() || longest < 1.0 {
@@ -160,7 +209,7 @@ impl Textures {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use desigma_doc::{Node, NodeKind, Rect, Vec2};
+    use desigma_doc::{BlendMode, ImageScaleMode, Node, NodeKind, Rect, Vec2};
 
     fn doc_with_frame() -> Document {
         let mut d = Document::new("t");
@@ -196,5 +245,37 @@ mod tests {
         d.add_page("P");
         assert!(thumbnail_node(&d).is_none());
         assert!(thumbnail_png(&d).is_none());
+    }
+
+    #[test]
+    fn budget_counts_effects_and_images() {
+        let mut d = Document::new("t");
+        let page = d.add_page("P");
+        let fid = d.alloc_id();
+        let frame = d.insert(page, Node::frame(fid, Rect::new(0.0, 0.0, 100.0, 100.0))).unwrap();
+        let id = d.alloc_id();
+        let mut shadow = Node::rectangle(id, Rect::new(0.0, 0.0, 10.0, 10.0));
+        shadow.effects.push(Effect::LayerBlur { radius: 4.0, visible: true });
+        d.insert(frame, shadow).unwrap();
+        let id = d.alloc_id();
+        let mut image = Node::rectangle(id, Rect::new(0.0, 0.0, 10.0, 10.0));
+        image.fills = vec![Paint {
+            kind: PaintKind::Image { image_ref: "hash".into(), scale_mode: ImageScaleMode::Fill },
+            opacity: 1.0,
+            visible: true,
+            blend: BlendMode::Normal,
+        }];
+        d.insert(frame, image).unwrap();
+        assert_eq!(thumbnail_cost(&d, frame), (3, 2));
+        assert!(!within_thumbnail_budget(&d, frame, 2, 2), "node over budget");
+        assert!(!within_thumbnail_budget(&d, frame, 3, 1), "heavy over budget");
+        assert!(within_thumbnail_budget(&d, frame, 3, 2));
+    }
+
+    #[test]
+    fn over_budget_thumbnails_are_skipped() {
+        let d = doc_with_frame();
+        assert!(thumbnail_png_with_budget(&d, 0, 100).is_none());
+        assert!(thumbnail_png_with_budget(&d, 1, 100).is_some());
     }
 }
