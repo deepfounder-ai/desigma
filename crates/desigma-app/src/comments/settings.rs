@@ -52,6 +52,20 @@ pub fn save_string(root: &Path, key: &str, value: &str) -> Result<(), String> {
     write(root, map)
 }
 
+/// A finite numeric app setting.
+pub fn load_number(root: &Path, key: &str) -> Option<f64> {
+    read(root).get(key).and_then(|v| v.as_f64()).filter(|n| n.is_finite())
+}
+
+pub fn save_number(root: &Path, key: &str, value: f64) -> Result<(), String> {
+    if !value.is_finite() {
+        return Err("setting value is not finite".into());
+    }
+    let mut map = read(root);
+    map.insert(key.into(), serde_json::json!(value));
+    write(root, map)
+}
+
 /// Saves the author name (an empty name resets to the OS user name).
 pub fn save_author(root: &Path, name: &str) -> Result<(), String> {
     let mut map = read(root);
@@ -102,6 +116,17 @@ mod tests {
         save_flag(&d, "use_gpu", false).unwrap();
         save_string(&d, "skip_update", "0.1.0-alpha.8").unwrap();
         assert_eq!(load_string(&d, "skip_update").as_deref(), Some("0.1.0-alpha.8"));
+        assert_eq!(load_flag(&d, "use_gpu"), Some(false));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn number_roundtrip_keeps_other_keys() {
+        let d = tmp("n");
+        assert_eq!(load_number(&d, "left_panel_width"), None);
+        save_flag(&d, "use_gpu", false).unwrap();
+        save_number(&d, "left_panel_width", 320.0).unwrap();
+        assert_eq!(load_number(&d, "left_panel_width"), Some(320.0));
         assert_eq!(load_flag(&d, "use_gpu"), Some(false));
         let _ = std::fs::remove_dir_all(&d);
     }

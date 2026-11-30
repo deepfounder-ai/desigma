@@ -148,6 +148,11 @@ impl Shell {
         if let Some(root) = opts.library.clone() {
             app.attach_library(root);
         }
+        if let Some(lib) = app.lib.as_ref() {
+            if let Some(w) = crate::comments::settings::load_number(lib.root(), "left_panel_width") {
+                app.ui.left_w = Some((w as f32).clamp(theme::LEFT_PANEL_MIN_WIDTH, theme::LEFT_PANEL_MAX_WIDTH));
+            }
+        }
         if let Some(f) = &opts.file {
             app.open_path(f.clone());
         }
@@ -868,6 +873,11 @@ impl Shell {
                 if resp.dragged() {
                     let w = self.app.ui.left_w.unwrap_or(theme::LEFT_PANEL_WIDTH) + resp.drag_delta().x;
                     self.app.ui.left_w = Some(w.clamp(theme::LEFT_PANEL_MIN_WIDTH, theme::LEFT_PANEL_MAX_WIDTH));
+                }
+                if resp.drag_stopped() {
+                    if let (Some(w), Some(lib)) = (self.app.ui.left_w, self.app.lib.as_ref()) {
+                        let _ = crate::comments::settings::save_number(lib.root(), "left_panel_width", f64::from(w));
+                    }
                 }
             }
             if board {

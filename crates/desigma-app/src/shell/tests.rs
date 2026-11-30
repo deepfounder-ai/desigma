@@ -355,6 +355,32 @@ fn dragging_the_left_panel_edge_resizes_it() {
 }
 
 #[test]
+fn saved_left_panel_width_is_loaded() {
+    let dir = std::env::temp_dir().join(format!("desigma-left-width-load-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"left_panel_width": 320}"#).unwrap();
+    let s = Sim::with(Options { library: Some(dir.clone()), ..Default::default() });
+    assert_eq!(s.app().ui.left_w, Some(320.0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dragging_the_left_panel_edge_saves_the_width() {
+    let dir = std::env::temp_dir().join(format!("desigma-left-width-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Sim::with(Options { library: Some(dir.clone()), ..Default::default() });
+    let before = s.app().ui.left_w.unwrap_or(crate::theme::LEFT_PANEL_WIDTH);
+    let edge = crate::theme::RAIL_WIDTH + crate::theme::BORDER_WIDTH + before + crate::theme::BORDER_WIDTH;
+    s.drag(Pos2::new(edge + 2.0, 500.0), Pos2::new(edge + 82.0, 500.0));
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+    let w = saved["left_panel_width"].as_f64().unwrap();
+    assert!((w - f64::from(before) - 80.0).abs() < 12.0, "saved {w} from {before}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn marquee_selects_multiple_and_nudges() {
     let mut s = Sim::new();
     let a = s.screen(560.0, 290.0);
