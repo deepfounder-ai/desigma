@@ -62,6 +62,29 @@ fn server(answer: impl Fn(&str) -> (u16, Value) + Send + 'static) -> (String, Se
     (base, seen)
 }
 
+/// Lets a test hold the server's answer until it has looked at the running state: on a fast
+/// machine the loopback reply can otherwise land within the frames of the click that started it.
+struct Release(std::sync::mpsc::Sender<()>);
+struct Gate(std::sync::mpsc::Receiver<()>);
+
+fn gate() -> (Release, Gate) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    (Release(tx), Gate(rx))
+}
+
+impl Release {
+    fn release(&self) {
+        let _ = self.0.send(());
+    }
+}
+
+impl Gate {
+    /// Waits for [`Release::release`]; gives up after a while so a failed test cannot hang the server.
+    fn hold(&self) {
+        let _ = self.0.recv_timeout(std::time::Duration::from_secs(10));
+    }
+}
+
 fn image_answer(bytes: &[u8]) -> Value {
     json!({"data":[{"b64_json": base64::engine::general_purpose::STANDARD.encode(bytes), "media_type":"image/png"}], "usage":{"cost":0.04}})
 }
@@ -134,7 +157,11 @@ fn settings_store_the_key_and_the_model_picked_from_openrouters_list() {
 
 #[test]
 fn generating_places_an_image_and_one_undo_removes_it() {
-    let (base, seen) = server(|_| (200, image_answer(&png(64, 32, [200, 30, 30, 255]))));
+    let (go, gate) = gate();
+    let (base, seen) = server(move |_| {
+        gate.hold();
+        (200, image_answer(&png(64, 32, [200, 30, 30, 255])))
+    });
     let mut s = Sim::new();
     ready(&mut s, &base);
     let ctx = s.ctx.clone();
@@ -147,6 +174,7 @@ fn generating_places_an_image_and_one_undo_removes_it() {
     s.click(s.rect_of("ai-aspect-16:9").center());
     s.click(s.rect_of("ai-generate").center());
     assert!(s.app().ai.prompt.as_ref().unwrap().running);
+    go.release();
     wait(&mut s, "the image", |s| s.app().ai.prompt.is_none());
 
     let (path, auth, body) = seen.lock().unwrap()[0].clone();
@@ -211,7 +239,11 @@ fn selected_layers_travel_as_references_and_an_empty_shape_is_filled() {
 #[test]
 fn editing_changes_only_what_the_brush_marked_and_keeps_a_history() {
     // the model answers with an all-white picture: only the chosen part may turn white
-    let (base, seen) = server(|_| (200, image_answer(&png(100, 50, [255, 255, 255, 255]))));
+    let (go, gate) = gate();
+    let (base, seen) = server(move |_| {
+        gate.hold();
+        (200, image_answer(&png(100, 50, [255, 255, 255, 255])))
+    });
     let mut s = Sim::new();
     ready(&mut s, &base);
     let ctx = s.ctx.clone();
@@ -242,6 +274,7 @@ fn editing_changes_only_what_the_brush_marked_and_keeps_a_history() {
     s.click(s.rect_of("ai-generate").center());
     // while it runs the dialog steps aside for a small bar with Cancel
     assert!(s.app().ai.prompt.as_ref().unwrap().running);
+    go.release();
     wait(&mut s, "the edit", |s| s.app().ai.prompt.is_none());
 
     let body = seen.lock().unwrap()[0].2.clone();
