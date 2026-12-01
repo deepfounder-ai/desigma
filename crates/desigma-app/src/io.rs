@@ -112,8 +112,8 @@ pub(crate) fn write_doc_atomic(path: &Path, doc: &Document) -> Result<(), String
     result
 }
 
-pub fn pick_open() -> Option<PathBuf> {
-    rfd::FileDialog::new()
+pub fn pick_open(dialog: rfd::AsyncFileDialog) -> impl std::future::Future<Output = Option<rfd::FileHandle>> + Send + 'static {
+    dialog
         .add_filter("Design files", &["fig", "pen", "json", "desigma", "svg"])
         .add_filter("Figma file", &["fig"])
         .add_filter("Pencil file", &["pen"])
@@ -123,12 +123,12 @@ pub fn pick_open() -> Option<PathBuf> {
         .pick_file()
 }
 
-pub fn pick_save(default_name: &str) -> Option<PathBuf> {
-    rfd::FileDialog::new().add_filter("desigma", &[NATIVE_EXT]).set_file_name(format!("{default_name}.{NATIVE_EXT}")).save_file()
+pub fn pick_save(dialog: rfd::AsyncFileDialog, default_name: &str) -> impl std::future::Future<Output = Option<rfd::FileHandle>> + Send + 'static {
+    dialog.add_filter("desigma", &[NATIVE_EXT]).set_file_name(format!("{default_name}.{NATIVE_EXT}")).save_file()
 }
 
-pub fn pick_export(default_name: &str) -> Option<PathBuf> {
-    rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name(format!("{default_name}.png")).save_file()
+pub fn pick_export(dialog: rfd::AsyncFileDialog, default_name: &str) -> impl std::future::Future<Output = Option<rfd::FileHandle>> + Send + 'static {
+    dialog.add_filter("PNG", &["png"]).set_file_name(format!("{default_name}.png")).save_file()
 }
 
 #[cfg(test)]

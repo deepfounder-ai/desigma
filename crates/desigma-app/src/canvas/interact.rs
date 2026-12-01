@@ -134,6 +134,9 @@ fn snap_point(p: DV, targets: &[Rect], zoom: f32) -> (DV, snap::SnapResult) {
 
 // ------------------------------------------------------------------ main entry
 pub fn process(app: &mut App, ui: &mut Ui, rect: ERect, resp: &Response) {
+    if !ui.is_enabled() {
+        return;
+    }
     let ctx = ui.ctx().clone();
     let typing = ctx.egui_wants_keyboard_input() && app.canvas.text.is_none();
     let inp = gather(ui, typing);
@@ -980,10 +983,7 @@ pub fn prepare_image(bytes: Vec<u8>) -> Result<(Vec<u8>, u32, u32), String> {
 
 fn place_image(app: &mut App, page: DV) {
     let exts: Vec<&'static str> = IMAGE_EXTENSIONS.iter().chain(crate::video::VIDEO_EXTENSIONS.iter()).copied().collect();
-    app.pick_file_async(
-        move || rfd::FileDialog::new().add_filter("Images and video", &exts).pick_file(),
-        move |app, path| place_image_from_path(app, page, path),
-    );
+    app.pick_file_async(move |d| d.add_filter("Images and video", &exts).pick_file(), move |app, path| place_image_from_path(app, page, path));
 }
 
 fn place_image_from_path(app: &mut App, page: DV, path: std::path::PathBuf) {

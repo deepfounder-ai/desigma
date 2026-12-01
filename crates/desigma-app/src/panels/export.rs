@@ -481,7 +481,7 @@ pub fn run_export(app: &mut App, ids: &[NodeId]) {
         let ext = s.format.extension();
         let file_name = file.clone();
         app.pick_file_async(
-            move || rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(file_name).save_file(),
+            move |d| d.add_filter(label, &[ext]).set_file_name(file_name).save_file(),
             move |app, path| {
                 let bytes = s.render(&app.doc, id);
                 if bytes.is_empty() {
@@ -496,7 +496,7 @@ pub fn run_export(app: &mut App, ids: &[NodeId]) {
         );
     } else {
         app.pick_file_async(
-            || rfd::FileDialog::new().set_title("Choose export folder").pick_folder(),
+            |d| d.set_title("Choose export folder").pick_folder(),
             move |app, dir| {
                 let mut written = Vec::new();
                 for (file, id, s) in &jobs {

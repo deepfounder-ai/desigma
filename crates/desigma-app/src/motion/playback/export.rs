@@ -102,10 +102,7 @@ impl App {
         let file = format!("{}.{}", desigma_export::sanitize_file_name(&name), f.extension());
         let label = f.label();
         let ext = f.extension();
-        self.pick_file_async(
-            move || rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(&file).save_file(),
-            move |app, path| app.export_animation_to(node, path),
-        );
+        self.pick_file_async(move |d| d.add_filter(label, &[ext]).set_file_name(&file).save_file(), move |app, path| app.export_animation_to(node, path));
     }
 
     /// Starts the background export of `node` to `path` with the remembered settings.

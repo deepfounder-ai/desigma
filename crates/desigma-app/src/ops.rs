@@ -809,6 +809,9 @@ impl App {
         self.selection.clear();
         self.hover = None;
         self.file_path = path;
+        self.agent_lock_active = false;
+        self.agent_lock_dismissed = false;
+        self.agent_lock_next_check = None;
         self.file_hash = Some(crate::home::session::doc_hash(&self.doc));
         if let Some(b) = &self.bridge.bridge {
             b.update_document(&self.doc.name, self.file_path.as_deref());
@@ -891,9 +894,12 @@ impl App {
             }
         }
         let default_name = self.doc.name.clone();
-        self.pick_file_async(move || io::pick_save(&default_name), |app, path| {
-            app.save_to_path(path);
-        });
+        self.pick_file_async(
+            move |d| io::pick_save(d, &default_name),
+            |app, path| {
+                app.save_to_path(path);
+            },
+        );
     }
 
     fn save_to_path(&mut self, path: PathBuf) {
@@ -934,17 +940,20 @@ impl App {
             return;
         };
         let name = self.doc.get(id).map(|n| n.name.clone()).unwrap_or_default();
-        self.pick_file_async(move || io::pick_export(&name), move |app, path| {
-            let png = desigma_export::export_png(&app.export_doc(), id, 1.0);
-            if png.is_empty() {
-                app.show_toast("Nothing to export", true);
-                return;
-            }
-            match std::fs::write(&path, png) {
-                Ok(()) => app.show_toast(format!("Exported {}", path.display()), false),
-                Err(e) => app.show_toast(format!("Export failed: {e}"), true),
-            }
-        });
+        self.pick_file_async(
+            move |d| io::pick_export(d, &name),
+            move |app, path| {
+                let png = desigma_export::export_png(&app.export_doc(), id, 1.0);
+                if png.is_empty() {
+                    app.show_toast("Nothing to export", true);
+                    return;
+                }
+                match std::fs::write(&path, png) {
+                    Ok(()) => app.show_toast(format!("Exported {}", path.display()), false),
+                    Err(e) => app.show_toast(format!("Export failed: {e}"), true),
+                }
+            },
+        );
     }
 }
 

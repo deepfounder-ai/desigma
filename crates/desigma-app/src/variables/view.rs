@@ -1411,14 +1411,11 @@ fn run_menu(app: &mut App, ctx: &Context, fr: &mut Frame) {
                     app.vars.rename_frames = 0;
                 }
                 (VarMenuKind::Settings, 0) => {
-                    app.pick_file_async(
-                        || rfd::FileDialog::new().add_filter("Variables JSON", &["json"]).pick_file(),
-                        |app, path| app.import_variables_file(&path),
-                    );
+                    app.pick_file_async(|d| d.add_filter("Variables JSON", &["json"]).pick_file(), |app, path| app.import_variables_file(&path));
                 }
                 (VarMenuKind::Settings, _) => {
                     app.pick_file_async(
-                        || rfd::FileDialog::new().add_filter("Variables JSON", &["json"]).set_file_name("variables.json").save_file(),
+                        |d| d.add_filter("Variables JSON", &["json"]).set_file_name("variables.json").save_file(),
                         |app, path| app.export_variables_file(&path),
                     );
                 }
@@ -1496,6 +1493,7 @@ fn run_cell_picker(app: &mut App, ctx: &Context) {
     let pos = Pos2::new(pk.anchor.left().min(screen.right() - size.x - 8.0), (pk.anchor.bottom() + 6.0).min(screen.bottom() - size.y - 8.0));
     let mut changed = false;
     let area = egui::Area::new(Id::new("vars-color-picker")).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+        widgets::disable_if_modal(ui);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         widgets::menu_panel(ui.painter(), rect, theme::MENU_RADIUS);
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(8.0)), |ui| {
@@ -1511,7 +1509,7 @@ fn run_cell_picker(app: &mut App, ctx: &Context) {
         }
         app.changed();
     }
-    let (pressed, ptr, esc) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos(), i.key_pressed(Key::Escape)));
+    let (pressed, ptr, esc) = widgets::popover_dismiss_input(ctx);
     let outside = pressed && ptr.is_some_and(|p| !area.inner.contains(p) && !pk.anchor.contains(p));
     if outside || esc {
         app.finish_cell_picker(pk);

@@ -13,9 +13,40 @@ use crate::icons::{self, Icon};
 use crate::theme;
 use egui::{Align2, Color32, CornerRadius, FontId, Id, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-/// True while the pointer is over a popup or menu (anything drawn as a foreground area).
+const MODAL_OVERLAY_KEY: &str = "modal-overlay-active";
+
+/// Marks whether a full-window modal overlay (such as a native file picker) is active this frame.
+pub fn set_modal_active(ctx: &egui::Context, active: bool) {
+    ctx.data_mut(|d| d.insert_temp(Id::new(MODAL_OVERLAY_KEY), active));
+}
+
+/// True while a full-window modal overlay is blocking input above popups.
+pub fn modal_active(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(Id::new(MODAL_OVERLAY_KEY))).unwrap_or(false)
+}
+
+/// Disables `ui` when a full-window modal overlay is active.
+pub fn disable_if_modal(ui: &mut Ui) {
+    if modal_active(ui.ctx()) {
+        ui.disable();
+    }
+}
+
+/// Returns `(pressed, interact_pos, escape_pressed)` for outside-click popover dismissal,
+/// suppressed while a full-window modal overlay is active.
+pub fn popover_dismiss_input(ctx: &egui::Context) -> (bool, Option<Pos2>, bool) {
+    if modal_active(ctx) {
+        return (false, None, false);
+    }
+    ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos(), i.key_pressed(egui::Key::Escape)))
+}
+
+/// True while the pointer is over a popup, menu, or modal overlay (foreground or tooltip area).
 pub fn pointer_over_popup(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.pointer.latest_pos()).is_some_and(|p| ctx.layer_id_at(p).is_some_and(|l| l.order == egui::Order::Foreground))
+    if modal_active(ctx) {
+        return true;
+    }
+    ctx.input(|i| i.pointer.latest_pos()).is_some_and(|p| ctx.layer_id_at(p).is_some_and(|l| matches!(l.order, egui::Order::Foreground | egui::Order::Tooltip)))
 }
 
 /// Width of a string in the given font.

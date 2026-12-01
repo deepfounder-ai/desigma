@@ -49,11 +49,13 @@ impl App {
         crate::canvas::interact::finish_text(self, true);
         let slides_count = slides.len();
         self.pick_file_async(
-            move || rfd::FileDialog::new().add_filter("PDF document", &["pdf"]).set_file_name(format!("{name}.pdf")).save_file(),
+            move |d| d.add_filter("PDF document", &["pdf"]).set_file_name(format!("{name}.pdf")).save_file(),
             move |app, path| {
                 let result = app.deck_pdf_bytes(all).and_then(|bytes| std::fs::write(&path, bytes).map_err(|error| format!("Cannot save the PDF: {error}")));
                 match result {
-                    Ok(()) => app.show_toast(format!("Exported {} {} to {}", slides_count, if slides_count == 1 { "slide" } else { "slides" }, path.display()), false),
+                    Ok(()) => {
+                        app.show_toast(format!("Exported {} {} to {}", slides_count, if slides_count == 1 { "slide" } else { "slides" }, path.display()), false)
+                    }
                     Err(error) => app.show_toast(error, true),
                 }
             },

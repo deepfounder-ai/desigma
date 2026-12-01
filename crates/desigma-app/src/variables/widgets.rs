@@ -241,9 +241,13 @@ pub fn picker(
     let scroll_id = id.with("scroll");
     let mut scroll: f32 = ctx.data(|d| d.get_temp(scroll_id)).unwrap_or(0.0);
     let mut result = PickResult::Open;
-    let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let modal = widgets::modal_active(ctx);
+    let esc = !modal && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
 
     egui::Area::new(id).order(Order::Foreground).fixed_pos(tl).constrain(false).show(ctx, |ui| {
+        if modal {
+            ui.disable();
+        }
         let (full, _) = ui.allocate_exact_size(size, Sense::hover());
         let p = ui.painter().clone();
         widgets::menu_panel(&p, full, theme::MENU_RADIUS);
@@ -339,7 +343,7 @@ pub fn picker(
     ctx.data_mut(|d| d.insert_temp(scroll_id, scroll));
 
     if result == PickResult::Open {
-        let (pressed, ptr) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos()));
+        let (pressed, ptr, _) = widgets::popover_dismiss_input(ctx);
         let outside = pressed && ptr.is_some_and(|p| !rect.contains(p) && !anchor.is_some_and(|a| a.contains(p)));
         if esc || outside {
             result = PickResult::Closed;

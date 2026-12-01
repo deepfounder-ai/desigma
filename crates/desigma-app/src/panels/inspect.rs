@@ -256,7 +256,7 @@ pub(crate) fn download(app: &mut App, id: NodeId, asset: &Asset) {
         return;
     }
     app.pick_file_async(
-        move || rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(file).save_file(),
+        move |d| d.add_filter(label, &[ext]).set_file_name(file).save_file(),
         move |app, path| match std::fs::write(&path, bytes) {
             Ok(()) => app.show_toast(format!("Saved {}", path.display()), false),
             Err(e) => app.show_toast(format!("Download failed: {e}"), true),
