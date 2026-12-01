@@ -97,6 +97,40 @@ fn eval_simple(s: &str) -> Option<f32> {
     None
 }
 
+/// Context-data key holding the `Id` of the currently focused numeric field (if any),
+/// so scrollable panels (`panels::wheel_scroll`) yield the scroll wheel while it is active.
+pub const NUM_FOCUSED_ID: &str = "desigma-num-focused-id";
+
+/// Context-data key that is true while a scrub drag has locked/hidden the viewport cursor.
+const SCRUB_GRABBED: &str = "desigma-scrub-grabbed";
+
+/// Key used to store accumulated fractional wheel lines for a focused numeric field.
+const WHEEL_ACC_KEY: &str = "wheel-acc";
+
+/// Context-data key storing the deadline (`f64` seconds) until which a wheel-edited
+/// numeric field keeps the scrub/autosave-pause window active.
+const WHEEL_SCRUB_UNTIL: &str = "desigma-wheel-scrub-until";
+
+/// True when `ctx` currently has a focused numeric field.
+pub fn any_num_focused(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<Id>(Id::new(NUM_FOCUSED_ID))).is_some_and(|fid| ctx.memory(|m| m.focused() == Some(fid)))
+}
+
+/// True while a focused numeric field is within its 2000ms post-wheel scrub window.
+pub(crate) fn wheel_scrub_active(ctx: &egui::Context, now: f64) -> bool {
+    any_num_focused(ctx) && ctx.data(|d| d.get_temp::<f64>(Id::new(WHEEL_SCRUB_UNTIL))).is_some_and(|until| now < until)
+}
+
+/// Clears any active scrub cursor grab/visibility lock on the viewport.
+pub(crate) fn release_scrub_cursor(ctx: &egui::Context) {
+    let grabbed_id = Id::new(SCRUB_GRABBED);
+    if ctx.data(|d| d.get_temp::<bool>(grabbed_id)).unwrap_or(false) {
+        ctx.data_mut(|d| d.insert_temp(grabbed_id, false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(egui::CursorGrab::None));
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(true));
+    }
+}
+
 /// Numeric field with a prefix label/icon. `value == None` shows "Mixed".
 ///
 /// Figma UI3 (`ui-spec.json` `input_fields`): prefix letter or 16px icon at x+8 in
@@ -133,7 +167,8 @@ pub fn num_field(ui: &mut Ui, rect: Rect, key: impl crate::widgets::Key, prefix:
             super::paint_icon_in(&p, slot, i, theme::FIELD_PREFIX_GLYPH, theme::TEXT_SECONDARY);
         }
     }
-    let scrubbed = if has_prefix { scrub_prefix(ui, Rect::from_min_size(rect.min, egui::vec2(pw, rect.height())), id, value) } else { None };
+    let scrubbed_prefix =
+        if has_prefix { scrub_drag(ui, Rect::from_min_size(rect.min, egui::vec2(pw, rect.height())), id.with("scrub"), value, false).0 } else { None };
     // The suffix is drawn after the value, so the edit area stops short of it.
     let font = theme::font_body();
     let suffix_w = if suffix.is_empty() {
@@ -144,7 +179,7 @@ pub fn num_field(ui: &mut Ui, rect: Rect, key: impl crate::widgets::Key, prefix:
     let text_rect = Rect::from_min_max(Pos2::new(rect.left() + pw, rect.top()), Pos2::new((rect.right() - suffix_w).max(rect.left() + pw), rect.bottom()));
     let hint = Some(("Mixed", theme::TEXT_SECONDARY));
     let pad = if has_prefix { 0.0 } else { theme::FIELD_PLAIN_X };
-    let committed = edit_text_hint(ui, text_rect, id, &display, font.clone(), theme::TEXT, pad, hint);
+    let edited = numeric_edit(ui, text_rect, text_rect, id, value, pad, hint);
     if !suffix.is_empty() && (value.is_some() || ui.memory(|m| m.has_focus(id))) {
         let shown = if ui.memory(|m| m.has_focus(id)) { ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| display.clone()) } else { display.clone() };
         let x = text_rect.left() + pad + super::text_width(&p, &shown, &font) + if suffix.starts_with(' ') { theme::FIELD_SUFFIX_GAP } else { 0.0 };
@@ -153,7 +188,101 @@ pub fn num_field(ui: &mut Ui, rect: Rect, key: impl crate::widgets::Key, prefix:
             super::text_on_baseline(&p.with_clip_rect(rect), x, b, suffix.trim_start(), font, theme::TEXT_SECONDARY);
         }
     }
-    committed.and_then(|s| parse_number(&s)).or(scrubbed)
+    edited.or(scrubbed_prefix)
+}
+
+/// Core numeric field behavior shared by `num_field` and custom-chromed scalar inputs:
+/// - Unfocused: horizontal drag-scrubbing (`ResizeHorizontal`, infinite `CursorGrab::Locked`), click-to-focus.
+/// - Focused: `TextEdit` typing/selection + focus-gated scroll-wheel adjustment (`x1`, `Shift` `x10`, `Alt` `x0.1`).
+pub fn numeric_edit(ui: &mut Ui, interact_rect: Rect, text_rect: Rect, id: Id, value: Option<f32>, pad: f32, hint: Option<(&str, Color32)>) -> Option<f32> {
+    let display = value.map(fmt_num).unwrap_or_default();
+    let focused = ui.memory(|m| m.has_focus(id));
+    if focused {
+        // Reconcile if the caller clamped our last wheel-emitted value.
+        if let Some(sent) = ui.data(|d| d.get_temp::<f32>(id.with("wheel-sent"))) {
+            ui.data_mut(|d| d.remove_temp::<f32>(id.with("wheel-sent")));
+            if let Some(cur) = value {
+                if (cur - sent).abs() > 1e-2 {
+                    ui.data_mut(|d| d.insert_temp(id, fmt_num(cur)));
+                }
+            }
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new(NUM_FOCUSED_ID), id));
+        let wheeled = wheel_adjust(ui, id, value);
+        let committed = edit_text_hint(ui, text_rect, id, &display, theme::font_body(), theme::TEXT, pad, hint);
+        return committed.and_then(|s| parse_number(&s)).or(wheeled);
+    }
+
+    // Unfocused: paint idle text / hint and handle click-to-focus + horizontal drag-scrub.
+    let p = ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect()));
+    let font = theme::font_body();
+    if display.is_empty() {
+        if let Some((h, hc)) = hint {
+            super::text_on_baseline(&p, text_rect.left() + pad, super::centered_baseline(text_rect, &font), h, font, hc);
+        }
+    } else {
+        super::field_text(&p, text_rect, pad, pad, &display, font, theme::TEXT);
+    }
+    let (scrubbed, clicked) = scrub_drag(ui, interact_rect, id.with("body-scrub"), value, true);
+    if clicked {
+        ui.memory_mut(|m| m.request_focus(id));
+        let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(display.chars().count()))));
+        state.store(ui.ctx(), id);
+        ui.ctx().request_repaint();
+    }
+    scrubbed
+}
+
+/// Adjusts a focused numeric field from mouse-wheel events (`x1`, `Shift` `x10`, `Alt` `x0.1`).
+fn wheel_adjust(ui: &mut Ui, id: Id, value: Option<f32>) -> Option<f32> {
+    let (lines, shift, alt) = ui.input(|i| {
+        let mut lines = 0.0f32;
+        for ev in &i.events {
+            if let egui::Event::MouseWheel { unit, delta, .. } = ev {
+                lines += match unit {
+                    egui::MouseWheelUnit::Line => delta.y,
+                    egui::MouseWheelUnit::Page => delta.y * 10.0,
+                    egui::MouseWheelUnit::Point => delta.y / 20.0,
+                };
+            }
+        }
+        (lines, i.modifiers.shift, i.modifiers.alt)
+    });
+    if lines == 0.0 {
+        return None;
+    }
+    let acc_id = id.with(WHEEL_ACC_KEY);
+    let mut acc = ui.data(|d| d.get_temp::<f32>(acc_id)).unwrap_or(0.0) + lines;
+    let steps = acc.trunc();
+    acc -= steps;
+    ui.data_mut(|d| d.insert_temp(acc_id, acc));
+    if steps == 0.0 {
+        return None;
+    }
+    let cur = ui.data(|d| d.get_temp::<String>(id)).and_then(|s| parse_number(&s)).or(value).unwrap_or(0.0);
+    let step = if shift && !alt {
+        10.0
+    } else if alt && !shift {
+        0.1
+    } else {
+        1.0
+    };
+    let raw = cur + steps * step;
+    let next = if alt && !shift { (raw * 10.0).round() / 10.0 } else { raw };
+    let text = fmt_num(next);
+    let now = ui.input(|i| i.time);
+    ui.data_mut(|d| {
+        d.insert_temp(id, text.clone());
+        d.insert_temp(id.with("wheel-sent"), next);
+        d.insert_temp(Id::new(SCRUB_FLAG), true);
+        d.insert_temp(Id::new(WHEEL_SCRUB_UNTIL), now + 2.0);
+    });
+    let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()))));
+    state.store(ui.ctx(), id);
+    ui.ctx().request_repaint();
+    Some(next)
 }
 
 /// Context-data key that is true while any numeric label is being scrubbed;
@@ -161,36 +290,55 @@ pub fn num_field(ui: &mut Ui, rect: Rect, key: impl crate::widgets::Key, prefix:
 /// made during the drag into one undo step on its falling edge.
 pub const SCRUB_FLAG: &str = "desigma-scrub-active";
 
-/// Figma-style scrubbing: dragging a field's prefix changes the value by one
-/// unit per pixel (x10 with Shift) and shows the horizontal-resize cursor.
-fn scrub_prefix(ui: &mut Ui, prefix: Rect, id: Id, value: Option<f32>) -> Option<f32> {
-    let sid = id.with("scrub");
-    let resp = ui.interact(prefix, sid, Sense::drag());
+/// Horizontal scrubbing (`1` unit/px, `Shift` `x10`, `Alt` `x0.1`) with infinite `CursorGrab::Locked`.
+/// When `allow_click` is true, returns `(_, true)` on a plain click without dragging.
+fn scrub_drag(ui: &mut Ui, rect: Rect, sid: Id, value: Option<f32>, allow_click: bool) -> (Option<f32>, bool) {
+    let sense = if allow_click { Sense::click_and_drag() } else { Sense::drag() };
+    let resp = ui.interact(rect, sid, sense);
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
     let flag = Id::new(SCRUB_FLAG);
+    let grabbed_id = Id::new(SCRUB_GRABBED);
     if resp.drag_started() {
         ui.ctx().data_mut(|d| {
             d.insert_temp(flag, true);
+            d.insert_temp(grabbed_id, true);
             d.insert_temp(sid, (value.unwrap_or(0.0), 0.0f32, f32::NAN));
         });
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::CursorGrab(egui::CursorGrab::Locked));
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::CursorVisible(false));
+        ui.ctx().request_repaint();
     }
     let mut out = None;
     if resp.dragged() {
-        let (dx, shift) = ui.input(|i| (i.pointer.delta().x, i.modifiers.shift));
+        let (dx, shift, alt) = ui.input(|i| {
+            let delta_x = i.pointer.delta().x;
+            let dx = i.pointer.motion().map(|m| m.x).filter(|x| *x != 0.0 || delta_x == 0.0).unwrap_or(delta_x);
+            (dx, i.modifiers.shift, i.modifiers.alt)
+        });
         let (start, acc, last) = ui.ctx().data(|d| d.get_temp::<(f32, f32, f32)>(sid)).unwrap_or((value.unwrap_or(0.0), 0.0, f32::NAN));
-        let acc = acc + dx * if shift { 10.0 } else { 1.0 };
-        let v = start + acc.round();
-        if v != last && !(last.is_nan() && acc.round() == 0.0) {
+        let mult = if shift && !alt {
+            10.0
+        } else if alt && !shift {
+            0.1
+        } else {
+            1.0
+        };
+        let acc = acc + dx * mult;
+        let v = if alt && !shift { ((start + acc) * 10.0).round() / 10.0 } else { start + acc.round() };
+        let zero_step = if alt && !shift { acc.abs() < 0.05 } else { acc.round() == 0.0 };
+        // Defer the first emission by one frame so `App::scrub_sync` snapshots `doc` before any edit.
+        if !resp.drag_started() && v != last && !(last.is_nan() && zero_step) {
             out = Some(v);
         }
         ui.ctx().data_mut(|d| d.insert_temp(sid, (start, acc, if out.is_some() { v } else { last })));
     }
     if resp.drag_stopped() {
         ui.ctx().data_mut(|d| d.insert_temp(flag, false));
+        release_scrub_cursor(ui.ctx());
     }
-    out
+    (out, allow_click && resp.clicked())
 }
 
 /// Paints the standard field background with hover/focus border.

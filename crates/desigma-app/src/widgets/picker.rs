@@ -889,10 +889,8 @@ pub fn show(ui: &mut Ui, pos: Pos2, st: &mut State, paint: &mut Paint, env: &Env
                     0 => theme::cr_each(5, 0, 0, 5),
                     _ => theme::cr(0),
                 };
-                if let Some(s) = grouped_text(ui, r, ("picker-ch", i), &fmt_num(v.round()), radius, 5.0) {
-                    if let Some(n) = field::parse_number(&s) {
-                        edited = Some((i, n));
-                    }
+                if let Some(n) = grouped_num(ui, r, ("picker-ch", i), v.round(), radius, 5.0) {
+                    edited = Some((i, n));
                 }
             }
             if let Some((i, n)) = edited {
@@ -1122,6 +1120,18 @@ fn blend_dropdown(ui: &mut Ui, rect: Rect, paint: &mut Paint, st: &mut State) ->
 /// Text field cell of the hex / channel group: bg_secondary with per-corner radius.
 fn grouped_text(ui: &mut Ui, r: Rect, key: impl Key, display: &str, radius: egui::CornerRadius, pad: f32) -> Option<String> {
     let id = ui.id().with(("txt", key));
+    grouped_chrome(ui, r, id, radius);
+    field::edit_text(ui, r, id, display, theme::font_body(), theme::TEXT, pad)
+}
+
+/// Numeric channel cell of the colour picker: grouped chrome + scrub & focus-gated wheel.
+fn grouped_num(ui: &mut Ui, r: Rect, key: impl Key, value: f32, radius: egui::CornerRadius, pad: f32) -> Option<f32> {
+    let id = ui.id().with(("num", key));
+    grouped_chrome(ui, r, id, radius);
+    field::numeric_edit(ui, r, r, id, Some(value), pad, None)
+}
+
+fn grouped_chrome(ui: &Ui, r: Rect, id: Id, radius: egui::CornerRadius) {
     let focused = ui.memory(|m| m.has_focus(id));
     ui.painter().rect_filled(r, radius, theme::BG_SECONDARY);
     if focused {
@@ -1129,26 +1139,18 @@ fn grouped_text(ui: &mut Ui, r: Rect, key: impl Key, display: &str, radius: egui
     } else if ui.rect_contains_pointer(r) {
         ui.painter().rect_stroke(r, radius, Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
     }
-    field::edit_text(ui, r, id, display, theme::font_body(), theme::TEXT, pad)
 }
 
 /// Opacity cell: value + "%" in `text_secondary`. Returns the new alpha (0..=255).
 fn opacity_cell(ui: &mut Ui, r: Rect, alpha: u8) -> Option<u8> {
     let id = ui.id().with(("num", "picker-opacity"));
-    let focused = ui.memory(|m| m.has_focus(id));
-    let radius = theme::cr_each(0, 5, 5, 0);
-    ui.painter().rect_filled(r, radius, theme::BG_SECONDARY);
-    if focused {
-        ui.painter().rect_stroke(r, radius, Stroke::new(1.0, theme::BORDER_SELECTED), StrokeKind::Inside);
-    } else if ui.rect_contains_pointer(r) {
-        ui.painter().rect_stroke(r, radius, Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
-    }
+    grouped_chrome(ui, r, id, theme::cr_each(0, 5, 5, 0));
     let text_r = Rect::from_min_max(r.min, Pos2::new(r.right() - 14.0, r.bottom()));
-    let pct = fmt_num((alpha as f32 / 255.0 * 100.0).round());
-    let res = field::edit_text(ui, text_r, id, &pct, theme::font_body(), theme::TEXT, 8.0);
+    let pct = (alpha as f32 / 255.0 * 100.0).round();
+    let res = field::numeric_edit(ui, r, text_r, id, Some(pct), 8.0, None);
     let font = theme::font_body();
     text_on_baseline(ui.painter(), r.right() - 8.0 - text_width(ui.painter(), "%", &font), centered_baseline(r, &font), "%", font, theme::TEXT_SECONDARY);
-    res.and_then(|s| field::parse_number(&s)).map(|v| (v.clamp(0.0, 100.0) / 100.0 * 255.0).round() as u8)
+    res.map(|v| (v.clamp(0.0, 100.0) / 100.0 * 255.0).round() as u8)
 }
 
 /// Gradient bar with draggable stop handles. Click empty bar to add a stop; drag a stop out
