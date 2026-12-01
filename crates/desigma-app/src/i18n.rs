@@ -203,6 +203,7 @@ mod tests {
 
     /// Sources that show fixed toast messages (`show_toast("...")`).
     pub(super) const SOURCES: &[(&str, &str)] = &[
+        ("aiimg/ui.rs", include_str!("aiimg/ui.rs")),
         ("board/bar.rs", include_str!("board/bar.rs")),
         ("board/session.rs", include_str!("board/session.rs")),
         ("bridge/mod.rs", include_str!("bridge/mod.rs")),
@@ -277,6 +278,30 @@ mod tests {
                 let rest = &src[pos + "show_toast(\"".len()..];
                 let msg = &rest[..rest.find('"').unwrap()];
                 if tr_in(Lang::ZhCn, msg) == msg {
+                    missing.push(format!("{path}: {msg}"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "add these to assets/i18n/zh-CN.tsv:\n{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn static_ui_strings_are_translated() {
+        let mut missing = vec![];
+        for (path, src) in SOURCES {
+            for (pos, _) in src.match_indices("tr(\"") {
+                // `push_str("…")` and similar end in `tr("` too; only a real call counts.
+                if src[..pos].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let rest = &src[pos + 4..];
+                let Some(end) = rest.find('"') else { continue };
+                let raw = &rest[..end];
+                if raw.contains('\\') && !raw.contains("\\u{2026}") {
+                    continue; // formatted or otherwise dynamic strings
+                }
+                let msg = raw.replace("\\u{2026}", "…");
+                if tr_in(Lang::ZhCn, &msg) == msg {
                     missing.push(format!("{path}: {msg}"));
                 }
             }
