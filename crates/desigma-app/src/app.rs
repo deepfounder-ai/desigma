@@ -101,6 +101,8 @@ pub struct UiState {
     pub menu: Option<MenuKind>,
     pub menu_anchor: Option<egui::Rect>,
     pub left_collapsed: bool,
+    /// Editor left-panel width; `None` uses [`crate::theme::LEFT_PANEL_WIDTH`].
+    pub left_w: Option<f32>,
     pub rail: Option<RailItem>,
     pub right_tab: Option<RightTab>,
     pub dev_mode: bool,
