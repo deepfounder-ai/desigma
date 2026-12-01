@@ -805,7 +805,10 @@ fn create<H: Host>(host: &mut H, a: CreateArgs) -> Result<Value, String> {
         return Err("parent_id must identify a container".into());
     }
     let index = parent.children.len();
-    geometry(a.x, a.y, a.width, a.height)?;
+    // A size given here is kept as given; only an omitted one falls back to the default.
+    let sized = a.width.is_some() || a.height.is_some();
+    let (width, height) = (a.width.unwrap_or_else(default_size), a.height.unwrap_or_else(default_size));
+    geometry(a.x, a.y, width, height)?;
     if let Some(name) = &a.name {
         bounded_text("name", name, 1024)?;
     }
@@ -815,7 +818,7 @@ fn create<H: Host>(host: &mut H, a: CreateArgs) -> Result<Value, String> {
     if a.kind != "text" && a.text.is_some() {
         return Err("text can only be set on text nodes".into());
     }
-    let rect = Rect::new(a.x, a.y, a.width, a.height);
+    let rect = Rect::new(a.x, a.y, width, height);
     // Allocate only after every argument has passed validation.
     let constructor: fn(NodeId, Rect) -> Node = match a.kind.as_str() {
         "frame" => Node::frame,
@@ -834,9 +837,10 @@ fn create<H: Host>(host: &mut H, a: CreateArgs) -> Result<Value, String> {
     if let (Some(text), NodeKind::Text(props)) = (a.text, &mut node.kind) {
         props.content = text;
     }
-    // A self-sizing text starts at the size of its content, as one typed on the canvas does,
-    // not at the 100×100 default.
-    if let NodeKind::Text(props) = &node.kind {
+    // A self-sizing text created without a size starts at the size of its content, as one typed
+    // on the canvas does, not at the 100×100 default. A size given in the call wins, as it does
+    // in update_node.
+    if let (false, NodeKind::Text(props)) = (sized, &node.kind) {
         node.size = desigma_engine::layout::fit_text(props, node.size);
     }
     host.exec(Command::Insert { parent: NodeId(a.parent_id), index, nodes: vec![node] })?;
@@ -2277,10 +2281,9 @@ struct CreateArgs {
     x: f32,
     #[serde(default)]
     y: f32,
-    #[serde(default = "default_size")]
-    width: f32,
-    #[serde(default = "default_size")]
-    height: f32,
+    /// Omitted, a layer is 100×100, except a text, which takes the size of its content.
+    width: Option<f32>,
+    height: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -2744,7 +2747,7 @@ pub fn tools() -> Vec<Value> {
         true,
         true,
     );
-    add("create_node","Create one layer in a container; defaults to x/y=0, width/height=100. Supports undo. Text is only valid for text layers. Changes are in memory until saved.",
+    add("create_node","Create one layer in a container; defaults to x/y=0, width/height=100, except a text without a width or height, which takes the size of its content. Supports undo. Text is only valid for text layers. Changes are in memory until saved.",
         json!({"parent_id":id,"kind":{"type":"string","enum":["frame","rectangle","ellipse","text"]},"name":name,"text":text,"x":coordinate,"y":coordinate,"width":size,"height":size}),vec!["parent_id","kind"],false,false);
     add(
         "duplicate_node",
@@ -3503,6 +3506,25 @@ mod tests {
         assert_eq!(size(&e).x, 300.0);
         e.call("desigma_set_text_style", json!({"node_id":text,"auto_resize":"none","font_size":12})).unwrap();
         assert_eq!(size(&e).x, 300.0);
+    }
+
+    #[test]
+    fn a_size_given_when_creating_text_is_kept() {
+        let mut e = Engine::default();
+        let mut make = |args: Value| {
+            let id = e.call("desigma_create_node", args).unwrap()["node"]["id"].as_u64().unwrap();
+            let s = e.doc.get(NodeId(id)).unwrap().size;
+            (s.x, s.y)
+        };
+        let words = "Coffee that tastes like the morning";
+        assert_eq!(make(json!({"parent_id":1,"kind":"text","text":words,"width":300,"height":24})), (300.0, 24.0));
+        // one side given: that side is kept and the other takes the usual default
+        assert_eq!(make(json!({"parent_id":1,"kind":"text","text":words,"width":100})), (100.0, 100.0));
+        // nothing given: the text takes its content's size
+        let (w, h) = make(json!({"parent_id":1,"kind":"text","text":words}));
+        assert!(w > 100.0 && h < 100.0, "{w}x{h}");
+        // other layers are unchanged: the default is still 100×100
+        assert_eq!(make(json!({"parent_id":1,"kind":"frame"})), (100.0, 100.0));
     }
 
     #[test]
