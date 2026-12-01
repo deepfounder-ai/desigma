@@ -199,11 +199,13 @@ static ORIGINAL_RUN: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 /// # Safety
 ///
 /// Called by AppKit as `-[NSApplication run]`.
-unsafe extern "C" fn run_with_open_hook(_this: *mut AnyObject, _cmd: Sel) {
+unsafe extern "C" fn run_with_open_hook(this: *mut AnyObject, cmd: Sel) {
     install_delegate();
-    // SAFETY: `install_open_hook` stored the implementation it replaced before swapping.
-    let original: Imp = unsafe { std::mem::transmute(ORIGINAL_RUN.load(Ordering::Relaxed)) };
-    unsafe { original() }
+    // SAFETY: `install_open_hook` stored the implementation it replaced before swapping. `Imp` is
+    // `fn()`; the real `-[NSApplication run]` takes the receiver and selector, so transmute to that
+    // signature and pass them through (calling it as `fn()` would read garbage registers — UB).
+    let original: unsafe extern "C" fn(*mut AnyObject, Sel) = unsafe { std::mem::transmute(ORIGINAL_RUN.load(Ordering::Relaxed)) };
+    unsafe { original(this, cmd) }
 }
 
 /// Hooks `-[NSApplication run]` so [`install_delegate`] runs at the last moment that is still early
@@ -219,10 +221,11 @@ pub fn install_open_hook() {
     // the shared application has to exist before its methods can be swapped
     let _ = NSApplication::sharedApplication(mtm);
     let Some(method) = NSApplication::class().instance_method(sel!(run)) else { return };
-    let original = method.implementation();
-    // swapping the slot first keeps a second call from chaining to itself
-    let previous = ORIGINAL_RUN.swap(original as *const () as *mut c_void, Ordering::Relaxed);
-    if previous.is_null() {
-        unsafe { method.set_implementation(std::mem::transmute::<unsafe extern "C" fn(*mut AnyObject, Sel), Imp>(run_with_open_hook)) };
+    // Only the first call stores the real original. On a second call `implementation()` is already
+    // the wrapper; storing it would make the wrapper chain to itself, so bail once the slot is set.
+    if !ORIGINAL_RUN.load(Ordering::Relaxed).is_null() {
+        return;
     }
+    ORIGINAL_RUN.store(method.implementation() as *const () as *mut c_void, Ordering::Relaxed);
+    unsafe { method.set_implementation(std::mem::transmute::<unsafe extern "C" fn(*mut AnyObject, Sel), Imp>(run_with_open_hook)) };
 }
