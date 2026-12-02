@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "oneship-designer"
+name = "desigma"
 path = "src/main.rs"
 
 [features]
