@@ -1275,7 +1275,11 @@ pub(crate) fn picker_popup(app: &mut App, ui: &mut Ui, region: Rect) {
     let y = (pk.anchor.top() - 8.0).min(screen.bottom() - h - 16.0).max(screen.top() + 8.0);
     let mut out = picker::Out::default();
     let mut panel = Rect::NOTHING;
+    let modal = app.file_dialog.is_some() || widgets::modal_active(&ctx);
     egui::Area::new(egui::Id::new("color-picker")).order(egui::Order::Foreground).fixed_pos(Pos2::new(x, y)).show(&ctx, |ui| {
+        if modal {
+            ui.disable();
+        }
         let (r, o) = picker::show(ui, Pos2::new(x, y), &mut pk.state, &mut pk.paint, &env);
         panel = r;
         out = o;
@@ -1285,21 +1289,28 @@ pub(crate) fn picker_popup(app: &mut App, ui: &mut Ui, region: Rect) {
         pk.eyedrop = true;
     }
     if out.want_image {
-        if let Some(path) = rfd::FileDialog::new().add_filter("Images", &crate::canvas::interact::IMAGE_EXTENSIONS[..4]).pick_file() {
-            match std::fs::read(&path).map_err(|_| "Cannot read image".to_string()).and_then(crate::canvas::interact::prepare_image) {
+        app.pick_file_async(
+            |d| d.add_filter("Images", &crate::canvas::interact::IMAGE_EXTENSIONS[..4]).pick_file(),
+            |app, path| match std::fs::read(&path).map_err(|_| "Cannot read image".to_string()).and_then(crate::canvas::interact::prepare_image) {
                 Ok((bytes, _, _)) => {
                     let key = format!("img-{}", app.doc.images.len() + 1);
                     app.doc.images.insert(key.clone(), bytes);
-                    pk.paint.kind = PaintKind::Image { image_ref: key, scale_mode: ImageScaleMode::Fill };
-                    pk.paint.opacity = 1.0;
-                    changed = true;
+                    if let Some(mut pk) = app.props.picker.take() {
+                        pk.paint.kind = PaintKind::Image { image_ref: key, scale_mode: ImageScaleMode::Fill };
+                        pk.paint.opacity = 1.0;
+                        pk.tx.ed.revert(&mut app.doc);
+                        apply_picker(&mut app.doc, &mut pk);
+                        app.changed();
+                        app.props.picker = Some(pk);
+                    }
                 }
                 Err(e) => app.show_toast(e, true),
-            }
-        }
+            },
+        );
     }
+    let modal = app.file_dialog.is_some() || widgets::modal_active(&ctx);
     // Eyedropper: the next canvas click samples the colour under the pointer.
-    if pk.eyedrop {
+    if pk.eyedrop && !modal {
         ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
         let (clicked, ptr, esc) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.interact_pos(), i.key_pressed(egui::Key::Escape)));
         if esc {
@@ -1315,7 +1326,7 @@ pub(crate) fn picker_popup(app: &mut App, ui: &mut Ui, region: Rect) {
             }
         }
     }
-    gradient_handles(app, &ctx, &mut pk, &mut changed);
+    gradient_handles(app, &ctx, &mut pk, &mut changed, modal);
     if changed {
         if pk.target == PickTarget::TextFill && app.canvas.text.is_some() {
             // Colour of the characters being edited: goes through the text session.
@@ -1338,10 +1349,13 @@ pub(crate) fn picker_popup(app: &mut App, ui: &mut Ui, region: Rect) {
         pk.tx.ed.revert(&mut app.doc);
         remove = true;
     }
-    let (pressed, ptr, esc) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos(), i.key_pressed(egui::Key::Escape)));
-    let outside =
-        !pk.eyedrop && !pk.state.menu_open && pressed && ptr.map(|p| !panel.contains(p) && !pk.anchor.contains(p) && !handle_hit(&pk, app, p)).unwrap_or(false);
-    let esc = esc && !pk.eyedrop && !pk.state.menu_open;
+    let (pressed, ptr, esc) = if modal { (false, None, false) } else { widgets::popover_dismiss_input(&ctx) };
+    let outside = !modal
+        && !pk.eyedrop
+        && !pk.state.menu_open
+        && pressed
+        && ptr.map(|p| !panel.contains(p) && !pk.anchor.contains(p) && !handle_hit(&pk, app, p)).unwrap_or(false);
+    let esc = !modal && esc && !pk.eyedrop && !pk.state.menu_open;
     if let Some((lib, key)) = out.apply_library_style.take() {
         // Import the library style and apply it together with the picker's own edits: one undo step.
         let ids = pk.ids.clone();
@@ -1401,7 +1415,7 @@ fn handle_points(pk: &Picker, app: &App) -> Vec<(usize, Pos2)> {
 }
 
 /// On-canvas gradient editing: the start/end/width handles of the edited paint.
-fn gradient_handles(app: &mut App, ctx: &egui::Context, pk: &mut Picker, changed: &mut bool) {
+fn gradient_handles(app: &mut App, ctx: &egui::Context, pk: &mut Picker, changed: &mut bool, disabled: bool) {
     let pts = handle_points(pk, app);
     if pts.len() != 3 || !matches!(pk.target, PickTarget::Fill(_) | PickTarget::Stroke(_)) {
         return;
@@ -1415,6 +1429,9 @@ fn gradient_handles(app: &mut App, ctx: &egui::Context, pk: &mut Picker, changed
     let mode = widgets::picker::mode_of(&pk.paint.kind);
     let mut moved: Option<(usize, DVec2)> = None;
     egui::Area::new(egui::Id::new("gradient-handles")).order(egui::Order::Foreground).fixed_pos(canvas.min).interactable(true).show(ctx, |ui| {
+        if disabled {
+            ui.disable();
+        }
         let p = ui.painter().with_clip_rect(canvas);
         let stroke = |w: f32, c: Color32| Stroke::new(w, c);
         p.line_segment([pts[0].1, pts[1].1], stroke(3.0, Color32::from_black_alpha(0x66)));

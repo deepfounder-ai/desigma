@@ -208,10 +208,22 @@ pub struct App {
     pub pending_close: bool,
     /// Confirmed close (Discard or Save succeeded): allow the next `close_requested` through.
     pub force_close: bool,
+    /// Action to continue with once an in-flight Save As dialog finishes saving.
+    pub after_save: Option<crate::unsaved::AfterSave>,
     /// AI images: the OpenRouter settings, the open dialog and running requests (see `aiimg`).
     pub ai: crate::aiimg::AiState,
     /// Watching the open file for changes made by other programs (see `extwatch.rs`).
     pub ext_watch: Option<crate::extwatch::Watch>,
+    /// Whether an external agent lockfile is currently active for `file_path`.
+    pub agent_lock_active: bool,
+    /// User-dismissed escape hatch for the agent lock overlay (resets on unlock or file switch).
+    pub agent_lock_dismissed: bool,
+    /// Next timestamp to poll the external agent lockfile.
+    pub agent_lock_next_check: Option<std::time::Instant>,
+    /// Parent window and display handles for anchoring native file dialogs.
+    pub window_parent: Option<crate::file_dialog::WindowParent>,
+    /// Active background native file dialog awaiting user selection.
+    pub file_dialog: Option<crate::file_dialog::PendingFileDialog>,
 }
 
 impl App {
@@ -270,8 +282,14 @@ impl App {
             pending_open: None,
             pending_close: false,
             force_close: false,
+            after_save: None,
             ai: Default::default(),
             ext_watch: None,
+            agent_lock_active: false,
+            agent_lock_dismissed: false,
+            agent_lock_next_check: None,
+            window_parent: None,
+            file_dialog: None,
         }
     }
 

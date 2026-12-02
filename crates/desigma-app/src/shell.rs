@@ -110,6 +110,7 @@ impl Shell {
                 shell.app.show_toast(e, true);
             }
         }
+        shell.app.window_parent = crate::file_dialog::WindowParent::from_handles(cc);
         shell
     }
 
@@ -627,6 +628,10 @@ impl eframe::App for Shell {
     /// Tab belongs to the text session (it nests list items): take it out of the input before egui
     /// uses it to move keyboard focus between widgets.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.app.file_dialog.is_some() {
+            raw.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
+            return;
+        }
         if self.app.plugins.open {
             return;
         }
@@ -647,7 +652,10 @@ impl eframe::App for Shell {
 
     /// Runs even while the window is minimized or occluded (eframe then skips `ui`), so agent
     /// calls keep being answered; the bridge server requests a repaint for each one.
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Some(parent) = crate::file_dialog::WindowParent::from_handles(frame) {
+            self.app.window_parent = Some(parent);
+        }
         self.app.now = ctx.input(|i| i.time);
         self.app.poll_external_change(ctx);
         if self.app.ext_watch.is_some() {
@@ -660,7 +668,10 @@ impl eframe::App for Shell {
         crate::aiimg::pump(&mut self.app);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if let Some(parent) = crate::file_dialog::WindowParent::from_handles(frame) {
+            self.app.window_parent = Some(parent);
+        }
         self.app.poll_fonts();
         if self.app.fonts.is_loading() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
@@ -741,7 +752,7 @@ impl Shell {
     /// One frame of the home screen (file browser): files dropped on the window are imported.
     fn home_frame(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
-        if !dropped.is_empty() && self.app.dialog.is_none() {
+        if !dropped.is_empty() && self.app.dialog.is_none() && self.app.file_dialog.is_none() {
             let target = self.app.home_target().or_else(|| self.app.home.as_ref().and_then(|h| h.snap.projects.first().map(|p| (p.id.clone(), None))));
             if let Some((p, f)) = target {
                 self.app.import_into_library(&dropped, &p, f.as_deref());
@@ -767,9 +778,12 @@ impl Shell {
         self.app.poll_plugins();
         self.app.poll_updater(&ctx);
         self.app.poll_install(&ctx);
+        self.app.poll_file_dialog(&ctx);
         self.drive_screenshot(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
-            if !self.app.force_close && self.app.home.is_none() && self.app.has_unsaved_work() {
+            if self.app.file_dialog.is_some() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else if !self.app.force_close && self.app.home.is_none() && self.app.has_unsaved_work() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.app.pending_close = true;
             } else {
@@ -782,9 +796,13 @@ impl Shell {
         }
         self.app.scrub_sync(&ctx);
         if self.app.home.is_some() {
+            if self.app.file_dialog.is_some() {
+                ui.disable();
+            }
             self.home_frame(ui, &ctx);
             crate::plugins::ui::show(&mut self.app, &ctx);
             crate::updater::ui::show(&mut self.app, &ctx);
+            self.app.file_dialog_overlay(&ctx);
             return;
         }
         self.app.autosave_tick(&ctx);
@@ -792,15 +810,23 @@ impl Shell {
         self.app.dev_tick(&ctx);
         self.app.motion_tick(&ctx);
         if self.app.proto.present.is_some() {
+            if self.app.file_dialog.is_some() {
+                ui.disable();
+            }
             crate::present::show(&mut self.app, ui);
             if self.app.pending_close {
                 crate::unsaved::dialog(&mut self.app, &ctx);
             }
+            self.app.file_dialog_overlay(&ctx);
             return;
         }
-        self.handle_keys(&ctx);
-        if !self.app.plugins.open {
-            self.handle_drops(&ctx);
+        if self.app.file_dialog.is_none() {
+            self.handle_keys(&ctx);
+            if !self.app.plugins.open {
+                self.handle_drops(&ctx);
+            }
+        } else {
+            ui.disable();
         }
 
         let full = ui.max_rect();
@@ -922,6 +948,7 @@ impl Shell {
         crate::aiimg::ui::settings_dialog(&mut self.app, &ctx);
         crate::aiimg::ui::prompt_dialog(&mut self.app, &ctx);
         self.toast(ui, full);
+        self.app.file_dialog_overlay(&ctx);
 
         self.sync_title(&ctx);
         if self.app.ui.menu == Some(MenuKind::Main) && self.app.ui.menu_anchor.is_none() {

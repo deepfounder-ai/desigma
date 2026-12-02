@@ -112,6 +112,7 @@ pub fn show(app: &mut App, ctx: &Context, g: &Geom, fr: &mut Frame) {
     let nested = app.vars.cell_picker.is_some() || app.vars.alias_picker.is_some();
 
     egui::Area::new(Id::new("vars-edit-popover")).order(Order::Foreground).fixed_pos(pos).constrain(false).show(ctx, |ui| {
+        widgets::disable_if_modal(ui);
         let (full, _) = ui.allocate_exact_size(rect.size(), Sense::click_and_drag());
         let p = ui.painter().clone();
         widgets::menu_panel(&p, full, theme::MENU_RADIUS);
@@ -205,10 +206,11 @@ pub fn show(app: &mut App, ctx: &Context, g: &Geom, fr: &mut Frame) {
         });
     });
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) && !nested {
+    let modal = widgets::modal_active(ctx);
+    if !modal && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) && !nested {
         close = true;
     }
-    let (pressed, ptr) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos()));
+    let (pressed, ptr, _) = widgets::popover_dismiss_input(ctx);
     if pressed && !nested && ptr.is_some_and(|p| !rect.contains(p)) {
         close = true;
     }

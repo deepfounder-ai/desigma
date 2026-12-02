@@ -451,7 +451,11 @@ fn popover(app: &mut App, ui: &mut Ui, region: Rect) {
     let mut r = cur.clone();
     let mut delete = false;
     let mut measured = 0.0;
+    let modal = app.file_dialog.is_some() || widgets::modal_active(&ctx);
     let area = egui::Area::new(egui::Id::new("proto-popover")).order(egui::Order::Foreground).fixed_pos(pos).show(&ctx, |ui| {
+        if modal {
+            ui.disable();
+        }
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
         widgets::elevation_shadow(ui.painter(), rect, theme::MENU_RADIUS);
         ui.painter().rect_filled(rect, theme::cr(theme::MENU_RADIUS), theme::BG_MENU);
@@ -564,7 +568,7 @@ fn popover(app: &mut App, ui: &mut Ui, region: Rect) {
         });
     }
     // Clicking anywhere that is not an egui popup/menu or the row that opened it closes the editor.
-    let (pressed, ptr, esc) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos(), i.key_pressed(egui::Key::Escape)));
+    let (pressed, ptr, esc) = if app.file_dialog.is_some() { (false, None, false) } else { widgets::popover_dismiss_input(&ctx) };
     let over_area = widgets::pointer_over_popup(&ctx) || ptr.is_some_and(|p| area.response.rect.contains(p));
     let on_anchor = ptr.is_some_and(|p| app.proto.editing_anchor.is_some_and(|a| a.contains(p)));
     if esc || (pressed && !over_area && !on_anchor) {

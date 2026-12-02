@@ -237,7 +237,11 @@ pub fn share_popover(app: &mut App, ctx: &Context) {
     let rect = Rect::from_min_size(Pos2::new(x, top), Vec2::new(POP_W, h_last));
     let mut used = 0.0;
     let mut close = false;
+    let modal = app.file_dialog.is_some() || widgets::modal_active(ctx);
     let area = egui::Area::new(Id::new("collab-share")).order(Order::Foreground).fixed_pos(rect.min).constrain(false).show(ctx, |ui| {
+        if modal {
+            ui.disable();
+        }
         ui.allocate_rect(rect, Sense::click_and_drag());
         let p = ui.painter().clone();
         widgets::menu_panel(&p, rect, theme::MENU_RADIUS);
@@ -262,7 +266,7 @@ pub fn share_popover(app: &mut App, ctx: &Context) {
         ctx.request_repaint();
     }
     let layer = area.response.layer_id;
-    let (pressed, ptr, esc) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos(), i.key_pressed(Key::Escape)));
+    let (pressed, ptr, esc) = if modal { (false, None, false) } else { widgets::popover_dismiss_input(ctx) };
     let full = Rect::from_min_size(rect.min, Vec2::new(POP_W, used.max(40.0)));
     let other_popup = |p: Pos2| ctx.layer_id_at(p).is_some_and(|l| l.order == Order::Foreground && l != layer);
     if pressed && ptr.is_some_and(|p| !full.contains(p) && !anchor.contains(p) && !other_popup(p)) {
