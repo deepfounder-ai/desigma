@@ -281,13 +281,11 @@ fn page_section(app: &mut App, ui: &mut Ui, pane: &mut Pane) {
     }
     widgets::vline(ui.painter(), g.left() + theme::PAGE_DIVIDER_X, g.top(), g.bottom(), theme::BG);
     let op_r = Rect::from_min_max(Pos2::new(g.left() + theme::PAGE_DIVIDER_X + 1.0, g.top()), Pos2::new(g.right() - theme::PAGE_PERCENT_W, g.bottom()));
-    let op_txt = fmt_num((bg.a * 100.0).round());
-    if let Some(s) = field::edit_text(ui, op_r, op_id, &op_txt, theme::font_body(), theme::TEXT, theme::PAGE_OPACITY_PAD) {
-        if let Ok(v) = s.trim().trim_end_matches('%').trim().parse::<f32>() {
-            let page = app.page;
-            let a = (v / 100.0).clamp(0.0, 1.0);
-            app.edit_nodes(&[page], |n| n.kind = NodeKind::Page { background: Color { a, ..bg } });
-        }
+    let op_pct = (bg.a * 100.0).round();
+    if let Some(v) = field::numeric_edit(ui, op_r, op_r, op_id, Some(op_pct), theme::PAGE_OPACITY_PAD, None) {
+        let page = app.page;
+        let a = (v / 100.0).clamp(0.0, 1.0);
+        app.edit_nodes(&[page], |n| n.kind = NodeKind::Page { background: Color { a, ..bg } });
     }
     ui.painter().text(Pos2::new(g.right() - theme::PAGE_PERCENT_RIGHT, g.center().y), Align2::RIGHT_CENTER, "%", theme::font_body(), theme::TEXT);
     // Visibility toggle: hiding sets the background opacity to 0 and remembers the old value.
@@ -1065,16 +1063,15 @@ pub(crate) fn paint_rows(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[Nod
         }
         if !bound {
             // Opacity: "100" then a separate "%" in text_secondary.
-            let pct = fmt_num((p.opacity * 100.0).round());
-            if let Some(s) = field::edit_text(ui, op_r, op_id, &pct, font.clone(), theme::TEXT, 8.0) {
-                if let Some(v) = field::parse_number(&s) {
-                    let o = (v / 100.0).clamp(0.0, 1.0);
-                    edit_paint_list(app, sel, stroke, |ps| {
-                        if let Some(p) = ps.get_mut(i) {
-                            p.opacity = o;
-                        }
-                    });
-                }
+            let pct_w = widgets::text_width(ui.painter(), "%", &font);
+            let op_text_r = Rect::from_min_max(op_r.min, Pos2::new((g.right() - 8.0 - pct_w).max(op_r.left()), op_r.bottom()));
+            if let Some(v) = field::numeric_edit(ui, op_r, op_text_r, op_id, Some((p.opacity * 100.0).round()), 8.0, None) {
+                let o = (v / 100.0).clamp(0.0, 1.0);
+                edit_paint_list(app, sel, stroke, |ps| {
+                    if let Some(p) = ps.get_mut(i) {
+                        p.opacity = o;
+                    }
+                });
             }
             let pct_x = g.right() - 8.0 - widgets::text_width(ui.painter(), "%", &font);
             widgets::text_on_baseline(ui.painter(), pct_x, widgets::centered_baseline(g, &font), "%", font, theme::TEXT_SECONDARY);

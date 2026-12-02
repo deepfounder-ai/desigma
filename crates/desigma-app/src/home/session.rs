@@ -292,7 +292,7 @@ impl App {
             self.autosave.confirmed = false;
         }
         let Some(t) = self.autosave.changed_at else { return };
-        let busy = ctx.input(|i| i.pointer.any_down()) || self.canvas.text.is_some();
+        let busy = ctx.input(|i| i.pointer.any_down()) || self.canvas.text.is_some() || crate::widgets::field::wheel_scrub_active(ctx, self.now);
         if busy {
             self.autosave.changed_at = Some(self.now);
             self.autosave.confirmed = false;
