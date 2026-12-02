@@ -58,6 +58,7 @@ pub enum RailItem {
     Tools,
     Variables,
     Plugins,
+    Ai,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +152,8 @@ pub struct App {
     /// Shared libraries (publishing, enabled libraries, updates).
     pub libs: crate::libraries::LibrariesState,
     pub plugins: crate::plugins::PluginsState,
+    /// The AI design panel: brief composer, conversation and the running agent (see `ai`).
+    pub ai_panel: crate::ai::AiState,
     pub bridge: crate::bridge::BridgeState,
     /// Preferences / home → Claude… connection dialog.
     pub mcp_dialog: bool,
@@ -235,6 +238,7 @@ impl App {
             assets: Default::default(),
             libs: Default::default(),
             plugins: Default::default(),
+            ai_panel: Default::default(),
             bridge: Default::default(),
             mcp_dialog: false,
             mcp_error: None,

@@ -93,7 +93,8 @@ impl Options {
 /// Values of `--panel`: `variables` / `variables-floating` open the local variables view,
 /// `libraries` the Libraries modal, `updater` / `updater-banner` check the update feed (`DESIGMA_UPDATE_URL`)
 /// and show the update dialog or banner; the others are inspector popups opened on the selection for screenshots.
-pub const PANELS: [&str; 32] = [
+pub const PANELS: [&str; 33] = [
+    "ai-agent",
     "ai-running",
     "ai-settings",
     "ai-generate",
