@@ -69,6 +69,17 @@ pub struct ImportOptions {
     /// Folder of the SVG file. `<image href>` paths relative to it are loaded (only files
     /// inside it); without it only embedded `data:` images are used.
     pub base_dir: Option<PathBuf>,
+    /// Turn each top-level `<g>` into its own page instead of one page holding
+    /// every group. Used when opening an SVG as a document (`svg_to_pages_with`);
+    /// the single-frame helpers (`import_svg*`) ignore it.
+    pub split_artboards: bool,
+}
+
+/// One page of a converted SVG and the frame placed on it.
+#[derive(Clone, Debug)]
+pub struct SvgPage {
+    pub name: String,
+    pub nodes: SvgNodes,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -124,6 +135,26 @@ pub fn svg_to_nodes_with(svg: &str, name: &str, alloc: &mut dyn FnMut() -> NodeI
         return Err(SvgError::ZeroSize);
     }
     Ok(convert::convert_tree(&tree, name, scanned.shapes, alloc))
+}
+
+/// Converts `svg` into one page per top-level `<g>` when
+/// [`ImportOptions::split_artboards`] is set (a loose top-level element page is
+/// appended when needed); otherwise one page named `name`. Each page carries a
+/// frame sized to its artboard, ready to insert under a document page.
+pub fn svg_to_pages_with(svg: &str, name: &str, alloc: &mut dyn FnMut() -> NodeId, import: &ImportOptions) -> Result<Vec<SvgPage>, SvgError> {
+    let scanned = scan::prescan(svg);
+    let opt = options(import.base_dir.as_deref());
+    let tree = usvg::Tree::from_str(&scanned.svg, &opt).map_err(|e| SvgError::Parse(e.to_string()))?;
+    let size = tree.size();
+    if !(size.width() > 0.0 && size.height() > 0.0) {
+        return Err(SvgError::ZeroSize);
+    }
+    let pages = if import.split_artboards {
+        convert::convert_pages(&tree, name, scanned.shapes, alloc)
+    } else {
+        vec![(name.to_string(), convert::convert_tree(&tree, name, scanned.shapes, alloc))]
+    };
+    Ok(pages.into_iter().map(|(name, nodes)| SvgPage { name, nodes }).collect())
 }
 
 /// Imports `svg` as a Frame named `"svg"` under `parent`, top-left at `at`

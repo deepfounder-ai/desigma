@@ -142,6 +142,11 @@ pub fn write_atomic_with(path: &Path, write: impl FnOnce(&mut dyn Write) -> std:
 /// Loads a document from any importable file: `.desigma` / `.json` (native or
 /// Figma REST), `.fig`, `.pen` (Pencil) or `.svg`.
 pub fn load_external(path: &Path) -> Result<Document> {
+    load_external_with(path, false)
+}
+
+/// [`load_external`], with SVG artboards optionally split into pages.
+pub fn load_external_with(path: &Path, split_artboards: bool) -> Result<Document> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let invalid = |m: String| LibraryError::Invalid(m);
     let mut doc = match ext.as_str() {
@@ -153,10 +158,19 @@ pub fn load_external(path: &Path) -> Result<Document> {
         "svg" => {
             let text = std::fs::read_to_string(path)?;
             let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("svg");
+            let opts = desigma_svg::ImportOptions { base_dir: path.parent().map(Path::to_path_buf), split_artboards };
             let mut doc = Document::new(name);
-            let page = doc.add_page("Page 1");
-            let opts = desigma_svg::ImportOptions { base_dir: path.parent().map(Path::to_path_buf) };
-            desigma_svg::import_svg_named_with(&text, name, &mut doc, page, Vec2::ZERO, &opts).map_err(|e| invalid(format!("Cannot import SVG: {e}")))?;
+            if split_artboards {
+                let pages =
+                    desigma_svg::svg_to_pages_with(&text, name, &mut || doc.alloc_id(), &opts).map_err(|e| invalid(format!("Cannot import SVG: {e}")))?;
+                for page in pages {
+                    let page_id = doc.add_page(page.name);
+                    insert_svg_nodes(&mut doc, page_id, page.nodes).map_err(|e| invalid(format!("Cannot import SVG: {e}")))?;
+                }
+            } else {
+                let page = doc.add_page("Page 1");
+                desigma_svg::import_svg_named_with(&text, name, &mut doc, page, Vec2::ZERO, &opts).map_err(|e| invalid(format!("Cannot import SVG: {e}")))?;
+            }
             doc
         }
         "json" => {
@@ -179,6 +193,19 @@ pub fn load_external(path: &Path) -> Result<Document> {
         doc.add_page("Page 1");
     }
     Ok(doc)
+}
+
+/// Inserts a converted SVG subtree under `parent`; the rest of its nodes keep
+/// their converter-assigned parents/ids.
+fn insert_svg_nodes(doc: &mut Document, parent: desigma_doc::NodeId, mut out: desigma_svg::SvgNodes) -> Result<()> {
+    doc.images.append(&mut out.images);
+    let mut nodes = out.nodes.into_iter();
+    let Some(root) = nodes.next() else { return Ok(()) };
+    doc.insert(parent, root).map_err(|e| LibraryError::Invalid(e.to_string()))?;
+    for n in nodes {
+        doc.nodes.insert(n.id, n);
+    }
+    Ok(())
 }
 
 fn clean_name(name: &str, what: &str) -> Result<String> {
@@ -944,6 +971,30 @@ mod tests {
         std::fs::write(&bad, "nope").unwrap();
         assert!(lib.import_file(&bad, &p.id, None).is_err());
         assert_eq!(lib.all_files().len(), 2, "failed imports leave nothing behind");
+    }
+
+    #[test]
+    fn svg_artboards_load_as_separate_pages() {
+        let (t, _lib) = Tmp::new();
+        let src = t.0.join("boards.svg");
+        std::fs::write(
+            &src,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
+              <g id="One"><rect width="200" height="200" fill="#eee"/></g>
+              <g id="Two"><rect x="200" width="200" height="200" fill="#ddd"/></g>
+            </svg>"##,
+        )
+        .unwrap();
+        let doc = load_external_with(&src, true).unwrap();
+        assert_eq!(doc.pages.len(), 2);
+        let names: Vec<_> = doc.pages.iter().map(|p| doc.get(*p).unwrap().name.as_str()).collect();
+        assert_eq!(names, ["One", "Two"]);
+        for page in &doc.pages {
+            let kids = &doc.get(*page).unwrap().children;
+            assert_eq!(kids.len(), 1, "one artboard frame per page");
+            assert!(matches!(doc.get(kids[0]).unwrap().kind, desigma_doc::NodeKind::Frame(_)));
+        }
+        assert_eq!(load_external(&src).unwrap().pages.len(), 1, "the default stays one page");
     }
 
     #[test]

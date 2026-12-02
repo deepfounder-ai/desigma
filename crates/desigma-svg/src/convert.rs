@@ -74,6 +74,62 @@ pub(crate) fn convert_tree(tree: &usvg::Tree, name: &str, shapes: HashMap<String
     SvgNodes { nodes: c.nodes, images: c.images }
 }
 
+/// One page per top-level `<g>`, sized to that group's bounds, plus a page for
+/// loose top-level nodes when there are any.
+pub(crate) fn convert_pages(tree: &usvg::Tree, name: &str, shapes: HashMap<String, Shape>, alloc: &mut dyn FnMut() -> NodeId) -> Vec<(String, SvgNodes)> {
+    let mut pages = Vec::new();
+    let mut loose: Vec<usvg::Node> = Vec::new();
+    for child in tree.root().children() {
+        match child {
+            usvg::Node::Group(g) => {
+                let bb = g.abs_bounding_box();
+                if bb.width() <= 0.0 || bb.height() <= 0.0 {
+                    continue;
+                }
+                let page_name = layer_name(g.id()).unwrap_or_else(|| format!("Page {}", pages.len() + 1));
+                pages.push((page_name.clone(), convert_artboard(g, &page_name, bb, shapes.clone(), alloc)));
+            }
+            other => loose.push(other.clone()),
+        }
+    }
+    if !loose.is_empty() {
+        let page_name = if pages.is_empty() { name.to_string() } else { format!("{name} (loose layers)") };
+        pages.push((page_name.clone(), convert_loose(&loose, &page_name, tree.size(), shapes.clone(), alloc)));
+    }
+    if pages.is_empty() {
+        pages.push((name.to_string(), convert_tree(tree, name, shapes, alloc)));
+    }
+    pages
+}
+
+fn convert_artboard(g: &usvg::Group, name: &str, bb: usvg::Rect, shapes: HashMap<String, Shape>, alloc: &mut dyn FnMut() -> NodeId) -> SvgNodes {
+    let mut c = Conv { alloc, nodes: Vec::new(), images: BTreeMap::new(), shapes, clip_mode: false, luma: false };
+    let mut root = c.new_node(NodeKind::Frame(FrameProps { clips_content: true, ..Default::default() }));
+    root.name = name.to_string();
+    root.size = Vec2::new(bb.width(), bb.height());
+    root.fills = Vec::new();
+    c.nodes.push(root);
+    c.convert_group(g, 0, Attrs::with_pre(Affine::translate(-bb.x(), -bb.y())));
+    for n in c.nodes.iter_mut().skip(1) {
+        n.constraints = Constraints { horizontal: Constraint::Scale, vertical: Constraint::Scale };
+    }
+    SvgNodes { nodes: c.nodes, images: c.images }
+}
+
+fn convert_loose(nodes: &[usvg::Node], name: &str, size: usvg::Size, shapes: HashMap<String, Shape>, alloc: &mut dyn FnMut() -> NodeId) -> SvgNodes {
+    let mut c = Conv { alloc, nodes: Vec::new(), images: BTreeMap::new(), shapes, clip_mode: false, luma: false };
+    let mut root = c.new_node(NodeKind::Frame(FrameProps { clips_content: true, ..Default::default() }));
+    root.name = name.to_string();
+    root.size = Vec2::new(size.width(), size.height());
+    root.fills = Vec::new();
+    c.nodes.push(root);
+    c.convert_list(nodes, 0, &Attrs::with_pre(Affine::IDENTITY));
+    for n in c.nodes.iter_mut().skip(1) {
+        n.constraints = Constraints { horizontal: Constraint::Scale, vertical: Constraint::Scale };
+    }
+    SvgNodes { nodes: c.nodes, images: c.images }
+}
+
 pub(crate) fn layer_name(id: &str) -> Option<String> {
     (!id.is_empty() && !id.starts_with(GENERATED_ID)).then(|| id.to_string())
 }

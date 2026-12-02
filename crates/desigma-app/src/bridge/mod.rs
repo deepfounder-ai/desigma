@@ -119,6 +119,8 @@ struct OpenArgs {
     path: PathBuf,
     #[serde(default)]
     discard_changes: bool,
+    #[serde(default)]
+    split_artboards: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -289,7 +291,7 @@ impl App {
                 if !a.path.is_absolute() {
                     return Err("Open path must be absolute".into());
                 }
-                let doc = crate::io::load_path(&a.path)?;
+                let doc = crate::io::load_path_with(&a.path, a.split_artboards)?;
                 engine::validate_document(&doc)?;
                 self.replace_document(doc, Some(a.path));
                 self.bridge_document(json!({}))
