@@ -144,6 +144,53 @@ pub(super) fn section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId
     let more_id = ui.id().with("typo-more");
     let more = ui.data(|d| d.get_temp::<bool>(more_id)).unwrap_or(false);
 
+    // "Styles" (4-dots) button, left of "Type settings" in the title row.
+    let sb = pane.rect(
+        theme::SECTION_TRAILING_X - 2.0 * (theme::PANEL_ACTION_BUTTON + 2.0),
+        -theme::SECTION_TITLE_HEIGHT + 8.0,
+        theme::PANEL_ACTION_BUTTON,
+        theme::PANEL_ACTION_BUTTON,
+    );
+    let styles_open = app.props.text_styles_menu;
+    if widgets::icon_button(ui, sb, "typo-styles", crate::icons::Icon::Styles, styles_open, "Apply text style").clicked() {
+        app.props.text_styles_menu = !styles_open;
+    }
+    if app.props.text_styles_menu {
+        let entries = crate::styles::style_entries(&app.doc, true);
+        let mut items: Vec<crate::widgets::menu::MenuItem> = if entries.is_empty() {
+            vec![crate::widgets::menu::MenuItem::new("No text styles").disabled(true).sep()]
+        } else {
+            let mut v: Vec<_> = entries.iter().map(|e| crate::widgets::menu::MenuItem::new(app.doc.style_name(&e.key))).collect();
+            if let Some(last) = v.last_mut() {
+                last.separator_after = true;
+            }
+            v
+        };
+        let create_idx = items.len();
+        items.push(crate::widgets::menu::MenuItem::new("Create style..."));
+        let pos = Pos2::new(sb.right() - 180.0, sb.bottom() + 4.0);
+        match crate::widgets::menu::popup_menu(ui.ctx(), egui::Id::new("text-styles-menu"), pos, 180.0, &items, Some(sb)) {
+            crate::widgets::menu::MenuResult::Picked(i) if i < create_idx => {
+                app.props.text_styles_menu = false;
+                if let Some(e) = entries.get(i) {
+                    app.apply_style(sel, &e.key);
+                }
+            }
+            crate::widgets::menu::MenuResult::Picked(i) if i == create_idx => {
+                app.props.text_styles_menu = false;
+                let (_, n) = app.doc.fresh_style_key("Text style");
+                let key = app.create_text_style(&format!("Text style {n}"), t.style.clone());
+                app.apply_style(sel, &key);
+                app.props.editing_text_style = Some(key);
+                app.props.pop = Some(super::effects::PopState { kind: super::effects::PopKind::TextStyleEdit, anchor: sb, ids: Vec::new() });
+            }
+            crate::widgets::menu::MenuResult::Picked(_) | crate::widgets::menu::MenuResult::Closed => {
+                app.props.text_styles_menu = false;
+            }
+            crate::widgets::menu::MenuResult::Open => {}
+        }
+    }
+
     // "Type settings" (Details popover) button, left of the "More" toggle in the title row.
     let tb = pane.rect(
         theme::SECTION_TRAILING_X - theme::PANEL_ACTION_BUTTON - 2.0,
@@ -168,21 +215,105 @@ pub(super) fn section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId
         ui.data_mut(|d| d.insert_temp(more_id, !more));
     }
 
+    // ---- applied text style indicator
+    let applied_key = sel.first().and_then(|id| app.doc.get(*id)).and_then(|n| n.style_refs.get("text").cloned());
+    if let Some(ref key) = applied_key {
+        let r = pane.full(0.0);
+        let resp = ui.interact(r, ui.id().with(("applied-tstyle", key)), Sense::click());
+        let editing_this = app.props.pop.as_ref().is_some_and(|p| p.kind == super::effects::PopKind::TextStyleEdit)
+            && app.props.editing_text_style.as_deref() == Some(key.as_str());
+        let bg = if editing_this || app.props.text_style_actions_menu {
+            theme::BG_TERTIARY
+        } else if resp.hovered() {
+            theme::BG_TERTIARY.gamma_multiply(0.8)
+        } else {
+            theme::BG_SECONDARY
+        };
+        ui.painter().rect_filled(r, theme::cr(theme::RADIUS_MEDIUM), bg);
+        crate::icons::paint(ui.painter(), crate::icons::Icon::Styles, Pos2::new(r.left() + 12.0, r.center().y), 12.0, theme::ICON_SECONDARY);
+        let sname = widgets::elide(ui.painter(), app.doc.style_name(key), &theme::font_body_strong(), r.width() - 72.0);
+        ui.painter().text(Pos2::new(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, sname, theme::font_body_strong(), theme::TEXT);
+        let edit_r = Rect::from_center_size(Pos2::new(r.right() - 34.0, r.center().y), Vec2::splat(20.0));
+        let detach_r = Rect::from_center_size(Pos2::new(r.right() - 12.0, r.center().y), Vec2::splat(20.0));
+        let edit_clicked = widgets::icon_button(ui, edit_r, ("applied-ts-edit", key), crate::icons::Icon::StrokeSettings, editing_this, "Edit style").clicked();
+        let detach_clicked = widgets::icon_button(ui, detach_r, ("applied-ts-detach", key), crate::icons::Icon::Minus, false, "Detach style").clicked();
+        if detach_clicked {
+            app.detach_text_style(sel);
+        } else if edit_clicked {
+            app.props.editing_text_style = Some(key.clone());
+            app.props.pop = Some(super::effects::PopState { kind: super::effects::PopKind::TextStyleEdit, anchor: r, ids: Vec::new() });
+        } else if resp.clicked() {
+            app.props.text_style_actions_menu = !app.props.text_style_actions_menu;
+        }
+        if app.props.text_style_actions_menu {
+            let items = [
+                crate::widgets::menu::MenuItem::new("Apply another style..."),
+                crate::widgets::menu::MenuItem::new("Edit style"),
+                crate::widgets::menu::MenuItem::new("Update style from selection"),
+                crate::widgets::menu::MenuItem::new("Detach style"),
+                crate::widgets::menu::MenuItem::new("Create style from selection"),
+            ];
+            let pos = Pos2::new(r.left(), r.bottom() + 4.0);
+            match crate::widgets::menu::popup_menu(ui.ctx(), egui::Id::new("applied-tstyle-menu"), pos, 196.0, &items, Some(r)) {
+                crate::widgets::menu::MenuResult::Picked(0) => {
+                    app.props.text_style_actions_menu = false;
+                    app.props.text_styles_menu = true;
+                }
+                crate::widgets::menu::MenuResult::Picked(1) => {
+                    app.props.text_style_actions_menu = false;
+                    app.props.editing_text_style = Some(key.clone());
+                    app.props.pop = Some(super::effects::PopState { kind: super::effects::PopKind::TextStyleEdit, anchor: r, ids: Vec::new() });
+                }
+                crate::widgets::menu::MenuResult::Picked(2) => {
+                    app.props.text_style_actions_menu = false;
+                    app.update_text_style(key, None, t.style.clone());
+                }
+                crate::widgets::menu::MenuResult::Picked(3) => {
+                    app.props.text_style_actions_menu = false;
+                    app.detach_text_style(sel);
+                }
+                crate::widgets::menu::MenuResult::Picked(4) => {
+                    app.props.text_style_actions_menu = false;
+                    let (_, n) = app.doc.fresh_style_key("Text style");
+                    let new_key = app.create_text_style(&format!("Text style {n}"), t.style.clone());
+                    app.apply_style(sel, &new_key);
+                }
+                crate::widgets::menu::MenuResult::Picked(_) | crate::widgets::menu::MenuResult::Closed => {
+                    app.props.text_style_actions_menu = false;
+                }
+                crate::widgets::menu::MenuResult::Open => {}
+            }
+        }
+        row_end(pane);
+    }
+
     // ---- family
     let fam_label = sum.family.clone().unwrap_or_else(|| "Mixed".to_string());
-    if let Some(f) = family_picker(ui, pane.full(0.0), &fam_label) {
-        set_style(app, sel, |s| s.font_family = f.clone());
-        app.fonts.load_for(&app.doc);
+    let fam_r = pane.full(0.0);
+    if !var_bind::pill_field(app, ui, fam_r, sel, &["fontFamily"]) {
+        if let Some(f) = family_picker(ui, fam_r, &fam_label) {
+            set_style(app, sel, |s| s.font_family = f.clone());
+            app.fonts.load_for(&app.doc);
+        }
+        if !in_session {
+            var_bind::hover_button(app, ui, fam_r, sel, &["fontFamily"], VariableKind::String);
+        }
     }
     row_end(pane);
 
     // ---- weight + size
     let names: Vec<String> = WEIGHTS.iter().map(|w| w.0.to_string()).collect();
     let cur = sum.weight.map(weight_name).unwrap_or("Mixed");
-    if let Some(i) = dropdown(ui, pane.col(0, 0.0), "font-weight", cur, &names) {
-        let w = WEIGHTS[i].1;
-        set_style(app, sel, |s| s.font_weight = w);
-        app.fonts.load_for(&app.doc);
+    let fw_r = pane.col(0, 0.0);
+    if !var_bind::pill_field(app, ui, fw_r, sel, &["fontWeight"]) {
+        if let Some(i) = dropdown(ui, fw_r, "font-weight", cur, &names) {
+            let w = WEIGHTS[i].1;
+            set_style(app, sel, |s| s.font_weight = w);
+            app.fonts.load_for(&app.doc);
+        }
+        if !in_session {
+            var_bind::hover_button(app, ui, fw_r, sel, &["fontWeight"], VariableKind::Number);
+        }
     }
     let fs_r = pane.col(1, 0.0);
     if let Some(v) = var_bind::numeric(app, ui, fs_r, sel, &["fontSize"], |ui| field::num_field(ui, fs_r, "font-size", Prefix::Text("S"), sum.size, "")) {
@@ -199,11 +330,15 @@ pub(super) fn section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId
         ),
         None => None,
     };
-    if let Some(v) = field::num_field(ui, pane.col(0, 0.0), "line-height", Prefix::Text("\u{2195}"), lh, "") {
+    let lh_r = pane.col(0, 0.0);
+    if let Some(v) = var_bind::numeric(app, ui, lh_r, sel, &["lineHeight"], |ui| field::num_field(ui, lh_r, "line-height", Prefix::Text("\u{2195}"), lh, "")) {
         let v = v.max(1.0);
         set_style(app, sel, |s| s.line_height = LineHeight::Pixels(v));
     }
-    if let Some(v) = field::num_field(ui, pane.col(1, 0.0), "letter-spacing", Prefix::Text("\u{2194}"), sum.letter_spacing, "") {
+    let ls_r = pane.col(1, 0.0);
+    if let Some(v) = var_bind::numeric(app, ui, ls_r, sel, &["letterSpacing"], |ui| {
+        field::num_field(ui, ls_r, "letter-spacing", Prefix::Text("\u{2194}"), sum.letter_spacing, "")
+    }) {
         set_style(app, sel, |s| s.letter_spacing = v);
     }
     row_end(pane);
@@ -738,5 +873,114 @@ pub(super) fn details_popover(app: &mut App, ui: &mut Ui, region: Rect, st: &sup
     });
     if pop {
         app.props.pop = None;
+    }
+}
+
+/// Shared text style editor popover: edits name/folder, family, weight, size, line height,
+/// letter spacing, italic, decoration, and case, live-propagating changes to referencing nodes.
+pub(super) fn style_edit_popover(app: &mut App, ui: &mut Ui, region: Rect, st: &super::effects::PopState) {
+    let Some(key) = app.props.editing_text_style.clone() else {
+        app.props.pop = None;
+        return;
+    };
+    let Some(Style::Text(ts)) = app.doc.styles.get(&key).cloned() else {
+        app.props.pop = None;
+        app.props.editing_text_style = None;
+        return;
+    };
+    let cur_name = app.doc.style_name(&key).to_string();
+    let ctx = ui.ctx().clone();
+    let pop = widgets::popover::show(
+        &ctx,
+        egui::Id::new("inspector-popover"),
+        st.anchor,
+        region,
+        240.0,
+        widgets::popover::height(9),
+        "Edit text style",
+        |ui, body| {
+            widgets::popover::row(ui, body, 0, "Name", |ui, r| {
+                if let Some(new_name) = field::text_input(ui, r, ("ts-name", &key), &cur_name) {
+                    app.update_text_style(&key, Some(&new_name), ts.clone());
+                }
+            });
+            widgets::popover::row(ui, body, 1, "Family", |ui, r| {
+                let fams = families_cached(&ctx);
+                if let Some(i) = dropdown(ui, r, ("ts-fam", &key), &ts.font_family, &fams) {
+                    let mut next = ts.clone();
+                    next.font_family = fams[i].clone();
+                    app.update_text_style(&key, None, next);
+                }
+            });
+            widgets::popover::row(ui, body, 2, "Weight", |ui, r| {
+                let names: Vec<String> = WEIGHTS.iter().map(|w| w.0.to_string()).collect();
+                let cur = weight_name(ts.font_weight);
+                if let Some(i) = dropdown(ui, r, ("ts-weight", &key), cur, &names) {
+                    let mut next = ts.clone();
+                    next.font_weight = WEIGHTS[i].1;
+                    app.update_text_style(&key, None, next);
+                }
+            });
+            widgets::popover::row(ui, body, 3, "Size", |ui, r| {
+                if let Some(v) = field::num_field(ui, r, ("ts-size", &key), Prefix::None, Some(ts.font_size), "px") {
+                    let mut next = ts.clone();
+                    next.font_size = v.max(1.0);
+                    app.update_text_style(&key, None, next);
+                }
+            });
+            widgets::popover::row(ui, body, 4, "Line height", |ui, r| {
+                let lh = richtext::line_height_px(ts.line_height, ts.font_size).unwrap_or_else(|| ((ts.font_size * 1.21) * 10.0).round() / 10.0);
+                if let Some(v) = field::num_field(ui, r, ("ts-lh", &key), Prefix::None, Some(lh), "px") {
+                    let mut next = ts.clone();
+                    next.line_height = LineHeight::Pixels(v.max(1.0));
+                    app.update_text_style(&key, None, next);
+                }
+            });
+            widgets::popover::row(ui, body, 5, "Spacing", |ui, r| {
+                if let Some(v) = field::num_field(ui, r, ("ts-ls", &key), Prefix::None, Some(ts.letter_spacing), "px") {
+                    let mut next = ts.clone();
+                    next.letter_spacing = v;
+                    app.update_text_style(&key, None, next);
+                }
+            });
+            widgets::popover::row(ui, body, 6, "Italic", |ui, r| {
+                if let Some(on) = widgets::popover::check(ui, r, ("ts-italic", &key), ts.italic) {
+                    let mut next = ts.clone();
+                    next.italic = on;
+                    app.update_text_style(&key, None, next);
+                }
+            });
+            widgets::popover::row(ui, body, 7, "Decoration", |ui, r| {
+                let items = ["None", "Underline", "Strikethrough"].map(String::from);
+                let cur = match ts.decoration {
+                    TextDecoration::None => 0,
+                    TextDecoration::Underline => 1,
+                    TextDecoration::Strikethrough => 2,
+                };
+                if let Some(i) = dropdown(ui, r, ("ts-dec", &key), &items[cur], &items) {
+                    let mut next = ts.clone();
+                    next.decoration = [TextDecoration::None, TextDecoration::Underline, TextDecoration::Strikethrough][i];
+                    app.update_text_style(&key, None, next);
+                }
+            });
+            widgets::popover::row(ui, body, 8, "Case", |ui, r| {
+                let items = ["Original", "Upper", "Lower", "Title"].map(String::from);
+                let cur = match ts.case {
+                    TextCase::Original | TextCase::SmallCaps => 0,
+                    TextCase::Upper => 1,
+                    TextCase::Lower => 2,
+                    TextCase::Title => 3,
+                };
+                if let Some(i) = dropdown(ui, r, ("ts-case", &key), &items[cur], &items) {
+                    let mut next = ts.clone();
+                    next.case = [TextCase::Original, TextCase::Upper, TextCase::Lower, TextCase::Title][i];
+                    app.update_text_style(&key, None, next);
+                }
+            });
+        },
+    );
+    if pop {
+        app.props.pop = None;
+        app.props.editing_text_style = None;
     }
 }

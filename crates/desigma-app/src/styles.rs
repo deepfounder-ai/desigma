@@ -109,6 +109,170 @@ impl App {
         replace_color(&mut self.doc, &mut tx.ed, sel, old, new);
         self.run_tx(tx);
     }
+
+    /// Creates a new shared text style (one undo step) and returns its key.
+    pub fn create_text_style(&mut self, name: &str, style: TextStyle) -> String {
+        let key =
+            if !self.doc.styles.contains_key(name) && !self.doc.style_meta.contains_key(name) { name.to_string() } else { self.doc.fresh_style_key(name).0 };
+        let mut tx = crate::edit::Tx::new();
+        let mut styles = self.doc.styles.clone();
+        let mut style_meta = self.doc.style_meta.clone();
+        styles.insert(key.clone(), Style::Text(TextStyle { fills: Vec::new(), ..style }));
+        style_meta.insert(key.clone(), StyleMeta { name: name.to_string(), key: None, description: String::new(), property: StyleProperty::Text });
+        if let Err(e) = tx.cmd(&mut self.doc, Command::SetStyles { styles, style_meta }) {
+            self.show_toast(format!("Edit failed: {e}"), true);
+            return key;
+        }
+        self.run_tx(tx);
+        self.fonts.load_for(&self.doc);
+        key
+    }
+
+    /// Updates an existing text style (and optionally its display name) and live-propagates
+    /// the updated `TextStyle` to all referencing text nodes (preserving each node's and run's
+    /// `fills`) in one undoable transaction.
+    pub fn update_text_style(&mut self, key: &str, new_name: Option<&str>, new_style: TextStyle) {
+        if !self.doc.styles.contains_key(key) {
+            return;
+        }
+        let ids: Vec<NodeId> = self
+            .doc
+            .nodes
+            .iter()
+            .filter(|(_, n)| matches!(n.kind, NodeKind::Text(_)) && n.style_refs.get("text").map(String::as_str) == Some(key))
+            .map(|(id, _)| *id)
+            .collect();
+        let mut tx = crate::edit::Tx::new();
+        let mut styles = self.doc.styles.clone();
+        let mut style_meta = self.doc.style_meta.clone();
+        let clean = TextStyle { fills: Vec::new(), ..new_style };
+        styles.insert(key.to_string(), Style::Text(clean.clone()));
+        if let Some(name) = new_name {
+            let meta = style_meta.entry(key.to_string()).or_insert_with(|| StyleMeta {
+                name: name.to_string(),
+                key: None,
+                description: String::new(),
+                property: StyleProperty::Text,
+            });
+            meta.name = name.to_string();
+        }
+        if let Err(e) = tx.cmd(&mut self.doc, Command::SetStyles { styles, style_meta }) {
+            self.show_toast(format!("Edit failed: {e}"), true);
+            return;
+        }
+        for id in ids {
+            if let Some(n) = tx.ed.node(&mut self.doc, id) {
+                if let NodeKind::Text(t) = &mut n.kind {
+                    t.style = TextStyle { fills: t.style.fills.clone(), ..clean.clone() };
+                    for r in &mut t.runs {
+                        r.style = TextStyle { fills: r.style.fills.clone(), ..clean.clone() };
+                    }
+                    n.size = layout::fit_text(t, n.size);
+                }
+            }
+            layout::relayout_around(&mut self.doc, &mut tx.ed, id);
+        }
+        self.run_tx(tx);
+        self.fonts.load_for(&self.doc);
+    }
+
+    /// Detaches the `"text"` style reference from all selected nodes (one undo step).
+    pub fn detach_text_style(&mut self, sel: &[NodeId]) {
+        let mut tx = crate::edit::Tx::new();
+        for id in sel {
+            if self.doc.get(*id).is_some_and(|n| n.style_refs.contains_key("text")) {
+                if let Some(n) = tx.ed.node(&mut self.doc, *id) {
+                    n.style_refs.remove("text");
+                }
+            }
+        }
+        self.run_tx(tx);
+    }
+
+    /// Deletes a shared style from `doc.styles` / `doc.style_meta` and clears any matching
+    /// `style_refs` on nodes (one undo step).
+    pub fn delete_style(&mut self, key: &str) {
+        if !self.doc.styles.contains_key(key) && !self.doc.style_meta.contains_key(key) {
+            return;
+        }
+        let ids: Vec<NodeId> = self.doc.nodes.iter().filter(|(_, n)| n.style_refs.values().any(|v| v == key)).map(|(id, _)| *id).collect();
+        let mut tx = crate::edit::Tx::new();
+        let mut styles = self.doc.styles.clone();
+        let mut style_meta = self.doc.style_meta.clone();
+        styles.remove(key);
+        style_meta.remove(key);
+        if let Err(e) = tx.cmd(&mut self.doc, Command::SetStyles { styles, style_meta }) {
+            self.show_toast(format!("Edit failed: {e}"), true);
+            return;
+        }
+        for id in ids {
+            if let Some(n) = tx.ed.node(&mut self.doc, id) {
+                n.style_refs.retain(|_, v| v != key);
+            }
+        }
+        self.run_tx(tx);
+    }
+
+    /// Seeds standard HTML/editorial text style presets without overwriting existing styles
+    /// that have the same name (one undo step).
+    pub fn seed_html_text_presets(&mut self) {
+        let presets: [(&str, TextStyle); 10] = [
+            ("Heading/H1", TextStyle { font_size: 40.0, font_weight: 700, line_height: LineHeight::Pixels(48.0), letter_spacing: -0.5, ..Default::default() }),
+            ("Heading/H2", TextStyle { font_size: 32.0, font_weight: 700, line_height: LineHeight::Pixels(40.0), letter_spacing: -0.3, ..Default::default() }),
+            ("Heading/H3", TextStyle { font_size: 24.0, font_weight: 600, line_height: LineHeight::Pixels(32.0), letter_spacing: -0.2, ..Default::default() }),
+            ("Heading/H4", TextStyle { font_size: 20.0, font_weight: 600, line_height: LineHeight::Pixels(28.0), ..Default::default() }),
+            ("Heading/H5", TextStyle { font_size: 18.0, font_weight: 600, line_height: LineHeight::Pixels(26.0), ..Default::default() }),
+            ("Heading/H6", TextStyle { font_size: 16.0, font_weight: 600, line_height: LineHeight::Pixels(24.0), ..Default::default() }),
+            ("Body/Regular", TextStyle { font_size: 16.0, font_weight: 400, line_height: LineHeight::Pixels(24.0), ..Default::default() }),
+            ("Body/Small", TextStyle { font_size: 14.0, font_weight: 400, line_height: LineHeight::Pixels(20.0), ..Default::default() }),
+            ("UI/Label", TextStyle { font_size: 12.0, font_weight: 500, line_height: LineHeight::Pixels(16.0), letter_spacing: 0.2, ..Default::default() }),
+            (
+                "Code/Mono",
+                TextStyle {
+                    font_family: "JetBrains Mono".into(),
+                    font_size: 13.0,
+                    font_weight: 400,
+                    line_height: LineHeight::Pixels(20.0),
+                    ..Default::default()
+                },
+            ),
+        ];
+
+        let existing_names: std::collections::HashSet<String> = self.doc.styles.keys().map(|k| self.doc.style_name(k).to_string()).collect();
+        let mut styles = self.doc.styles.clone();
+        let mut style_meta = self.doc.style_meta.clone();
+        let mut added = false;
+        for (name, ts) in presets {
+            if existing_names.contains(name) {
+                continue;
+            }
+            let key = if !styles.contains_key(name) && !style_meta.contains_key(name) {
+                name.to_string()
+            } else {
+                let mut n = 1u32;
+                loop {
+                    let candidate = format!("{name} {n}");
+                    if !styles.contains_key(&candidate) && !style_meta.contains_key(&candidate) {
+                        break candidate;
+                    }
+                    n += 1;
+                }
+            };
+            styles.insert(key.clone(), Style::Text(TextStyle { fills: Vec::new(), ..ts }));
+            style_meta.insert(key, StyleMeta { name: name.to_string(), key: None, description: String::new(), property: StyleProperty::Text });
+            added = true;
+        }
+        if !added {
+            return;
+        }
+        let mut tx = crate::edit::Tx::new();
+        if let Err(e) = tx.cmd(&mut self.doc, Command::SetStyles { styles, style_meta }) {
+            self.show_toast(format!("Edit failed: {e}"), true);
+            return;
+        }
+        self.run_tx(tx);
+        self.fonts.load_for(&self.doc);
+    }
 }
 
 fn same_rgb(a: &Color, b: &Color) -> bool {
@@ -275,5 +439,78 @@ mod tests {
         app.undo();
         assert_eq!(app.doc.get(f).unwrap().fills[0].kind, PaintKind::Solid(Color::rgb(255, 0, 0)));
         assert!(!app.hist.can_undo());
+    }
+
+    #[test]
+    fn create_update_detach_and_delete_text_style_roundtrip() {
+        let (mut app, _f, _r, t) = app();
+        let initial_fill = vec![Paint::solid(Color::rgb(0, 0, 255))];
+
+        // Create
+        let key = app.create_text_style("Body/Lead", TextStyle { font_size: 20.0, font_weight: 500, ..Default::default() });
+        assert_eq!(app.doc.style_name(&key), "Body/Lead");
+        assert!(matches!(app.doc.styles.get(&key), Some(Style::Text(ts)) if ts.font_size == 20.0 && ts.font_weight == 500));
+
+        // Apply to text node
+        app.apply_style(&[t], &key);
+        assert_eq!(app.doc.get(t).unwrap().style_refs.get("text").map(String::as_str), Some(key.as_str()));
+
+        // Update + live propagation preserving node fill
+        app.update_text_style(&key, Some("Body/Subtitle"), TextStyle { font_size: 28.0, font_weight: 600, italic: true, ..Default::default() });
+        assert_eq!(app.doc.style_name(&key), "Body/Subtitle");
+        match &app.doc.get(t).unwrap().kind {
+            NodeKind::Text(tp) => {
+                assert_eq!(tp.style.font_size, 28.0);
+                assert_eq!(tp.style.font_weight, 600);
+                assert!(tp.style.italic);
+                assert_eq!(tp.style.fills, initial_fill);
+            }
+            _ => unreachable!(),
+        }
+
+        // Undo update restores both style and node
+        app.undo();
+        assert_eq!(app.doc.style_name(&key), "Body/Lead");
+        match &app.doc.get(t).unwrap().kind {
+            NodeKind::Text(tp) => assert_eq!(tp.style.font_size, 20.0),
+            _ => unreachable!(),
+        }
+
+        // Redo update, then detach
+        app.redo();
+        app.detach_text_style(&[t]);
+        assert!(!app.doc.get(t).unwrap().style_refs.contains_key("text"));
+
+        // Undo detach, then delete style (clears ref + removes style)
+        app.undo();
+        assert_eq!(app.doc.get(t).unwrap().style_refs.get("text").map(String::as_str), Some(key.as_str()));
+        app.delete_style(&key);
+        assert!(!app.doc.styles.contains_key(&key));
+        assert!(!app.doc.style_meta.contains_key(&key));
+        assert!(!app.doc.get(t).unwrap().style_refs.contains_key("text"));
+
+        // Undo delete restores style and ref
+        app.undo();
+        assert!(app.doc.styles.contains_key(&key));
+        assert_eq!(app.doc.get(t).unwrap().style_refs.get("text").map(String::as_str), Some(key.as_str()));
+    }
+
+    #[test]
+    fn seed_html_text_presets_adds_missing_without_overwriting_existing() {
+        let (mut app, ..) = app();
+        let custom_h1 = TextStyle { font_size: 99.0, font_weight: 800, ..Default::default() };
+        app.create_text_style("Heading/H1", custom_h1);
+
+        app.seed_html_text_presets();
+        // Existing Heading/H1 was NOT overwritten.
+        assert!(matches!(app.doc.styles.get("Heading/H1"), Some(Style::Text(ts)) if ts.font_size == 99.0));
+        // Other presets were added.
+        for name in ["Heading/H2", "Heading/H3", "Heading/H4", "Heading/H5", "Heading/H6", "Body/Regular", "Body/Small", "UI/Label", "Code/Mono"] {
+            assert!(app.doc.styles.contains_key(name), "missing preset {name}");
+        }
+        // Idempotent second call does nothing.
+        let count_before = app.doc.styles.len();
+        app.seed_html_text_presets();
+        assert_eq!(app.doc.styles.len(), count_before);
     }
 }
