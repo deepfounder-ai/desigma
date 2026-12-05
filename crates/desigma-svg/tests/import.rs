@@ -376,6 +376,71 @@ fn unnamed_multi_child_groups_stay_groups() {
     assert!(kids(&doc, root).iter().all(|n| matches!(n.kind, NodeKind::Rectangle)), "{}", dump(&doc, root));
 }
 
+#[test]
+fn split_artboards_makes_a_page_per_top_level_group() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="900" height="300">
+      <g id="Small"><rect width="400" height="300" fill="#eee"/><rect x="20" y="20" width="50" height="50" fill="#f00"/></g>
+      <g id="Large"><rect x="500" width="400" height="300" fill="#ddd"/><rect x="520" y="20" width="50" height="50" fill="#00f"/></g>
+    </svg>"##;
+    let mut doc = Document::new("t");
+    let pages = desigma_svg::svg_to_pages_with(svg, "file", &mut || doc.alloc_id(), &ImportOptions { split_artboards: true, ..Default::default() }).unwrap();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0].name, "Small");
+    assert_eq!(pages[1].name, "Large");
+    for page in &pages {
+        let root = page.nodes.root();
+        assert!(matches!(root.kind, NodeKind::Frame(_)));
+        assert_eq!(root.size, Vec2::new(400.0, 300.0), "{} frame is the artboard", page.name);
+        assert_eq!(root.children.len(), 1, "{}", page.name);
+        let art = page.nodes.nodes.iter().find(|n| n.id == root.children[0]).unwrap();
+        assert!(matches!(art.kind, NodeKind::Group), "the artboard stays one group");
+        assert_eq!(art.children.len(), 2);
+    }
+}
+
+#[test]
+fn split_artboards_off_keeps_one_page() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="900" height="300">
+      <g id="A"><rect width="400" height="300" fill="#eee"/></g>
+      <g id="B"><rect x="500" width="400" height="300" fill="#ddd"/></g>
+    </svg>"##;
+    let mut doc = Document::new("t");
+    let pages = desigma_svg::svg_to_pages_with(svg, "file", &mut || doc.alloc_id(), &ImportOptions::default()).unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].name, "file");
+    assert_eq!(pages[0].nodes.root().size, Vec2::new(900.0, 300.0));
+    assert_eq!(pages[0].nodes.root().children.len(), 2);
+}
+
+#[test]
+fn split_artboards_keeps_loose_layers_on_a_page() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <g id="A"><rect width="90" height="100" fill="#eee"/></g>
+      <rect x="100" width="90" height="100" fill="#f00"/>
+    </svg>"##;
+    let mut doc = Document::new("t");
+    let pages = desigma_svg::svg_to_pages_with(svg, "file", &mut || doc.alloc_id(), &ImportOptions { split_artboards: true, ..Default::default() }).unwrap();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[1].name, "file (loose layers)");
+    assert_eq!(pages[1].nodes.root().size, Vec2::new(200.0, 100.0));
+    assert!(!pages[1].nodes.root().children.is_empty());
+}
+
+#[test]
+fn split_artboards_keep_a_line_only_artboard() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100">
+      <g id="Rule"><line x1="0" y1="50" x2="400" y2="50" stroke="#000" stroke-width="2"/></g>
+    </svg>"##;
+    let mut doc = Document::new("t");
+    let pages = desigma_svg::svg_to_pages_with(svg, "file", &mut || doc.alloc_id(), &ImportOptions { split_artboards: true, ..Default::default() }).unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].name, "Rule");
+    let root = pages[0].nodes.root();
+    assert!(root.size.y > 0.0, "the stroke bounds size the page");
+    assert_eq!(root.children.len(), 1);
+    assert_eq!(pages[0].nodes.nodes.len(), 2, "page frame + the line");
+}
+
 fn png_file(path: &std::path::Path) {
     image::RgbaImage::from_pixel(4, 2, image::Rgba([0, 128, 255, 255])).save(path).unwrap();
 }
@@ -383,7 +448,7 @@ fn png_file(path: &std::path::Path) {
 fn import_file(dir: &std::path::Path, svg: &str) -> Document {
     let mut doc = Document::new("t");
     let page = doc.add_page("Page 1");
-    import_svg_named_with(svg, "f", &mut doc, page, Vec2::ZERO, &ImportOptions { base_dir: Some(dir.to_path_buf()) }).unwrap();
+    import_svg_named_with(svg, "f", &mut doc, page, Vec2::ZERO, &ImportOptions { base_dir: Some(dir.to_path_buf()), ..Default::default() }).unwrap();
     doc
 }
 

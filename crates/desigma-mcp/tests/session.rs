@@ -481,6 +481,26 @@ fn add_variant_trims_values_and_combine_refuses_variants() {
 }
 
 #[test]
+fn open_svg_can_split_artboards_into_pages() {
+    let dir = Workspace::new();
+    let mut s = Session::with_discovery(&dir.0, None).unwrap();
+    std::fs::write(
+        dir.0.join("boards.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
+          <g id="One"><rect width="200" height="200" fill="#eee"/></g>
+          <g id="Two"><rect x="200" width="200" height="200" fill="#ddd"/></g>
+        </svg>"##,
+    )
+    .unwrap();
+    s.call("desigma_open_file", json!({"path":"boards.svg","split_artboards":true})).unwrap();
+    let doc = s.call("desigma_get_document", json!({})).unwrap();
+    let pages = doc["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0]["name"], "One");
+    assert_eq!(pages[1]["name"], "Two");
+}
+
+#[test]
 fn combine_refuses_a_component_and_its_ancestor() {
     let dir = Workspace::new();
     let mut s = Session::with_discovery(&dir.0, None).unwrap();
