@@ -174,14 +174,21 @@ pub fn import_svg_named_with(svg: &str, name: &str, doc: &mut Document, parent: 
     if let Some(root) = out.nodes.first_mut() {
         root.transform = Affine::translate(at.x, at.y);
     }
+    let root_id = insert_nodes(doc, parent, out)?.expect("converter always emits a root");
+    Ok(root_id)
+}
+
+/// Inserts a converted SVG subtree under `parent` and merges its images into
+/// the document. Returns the root id, or `None` when the conversion is empty.
+pub fn insert_nodes(doc: &mut Document, parent: NodeId, mut out: SvgNodes) -> Result<Option<NodeId>, desigma_doc::DocError> {
     doc.images.append(&mut out.images);
     let mut nodes = out.nodes.into_iter();
-    let root = nodes.next().expect("converter always emits a root");
-    let root_id = doc.insert(parent, root)?;
+    let Some(root) = nodes.next() else { return Ok(None) };
+    let id = doc.insert(parent, root)?;
     for n in nodes {
         doc.nodes.insert(n.id, n);
     }
-    Ok(root_id)
+    Ok(Some(id))
 }
 
 /// usvg options shared by every import: bundled font only; `data:` images, plus images

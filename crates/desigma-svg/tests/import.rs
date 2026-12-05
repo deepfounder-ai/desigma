@@ -426,6 +426,21 @@ fn split_artboards_keeps_loose_layers_on_a_page() {
     assert!(!pages[1].nodes.root().children.is_empty());
 }
 
+#[test]
+fn split_artboards_keep_a_line_only_artboard() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100">
+      <g id="Rule"><line x1="0" y1="50" x2="400" y2="50" stroke="#000" stroke-width="2"/></g>
+    </svg>"##;
+    let mut doc = Document::new("t");
+    let pages = desigma_svg::svg_to_pages_with(svg, "file", &mut || doc.alloc_id(), &ImportOptions { split_artboards: true, ..Default::default() }).unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].name, "Rule");
+    let root = pages[0].nodes.root();
+    assert!(root.size.y > 0.0, "the stroke bounds size the page");
+    assert_eq!(root.children.len(), 1);
+    assert_eq!(pages[0].nodes.nodes.len(), 2, "page frame + the line");
+}
+
 fn png_file(path: &std::path::Path) {
     image::RgbaImage::from_pixel(4, 2, image::Rgba([0, 128, 255, 255])).save(path).unwrap();
 }

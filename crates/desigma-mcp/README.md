@@ -78,7 +78,7 @@ Imports are limited to 64 MiB per file, 100,000 layers, and 256 levels of nestin
 | Tool | Purpose |
 | --- | --- |
 | `desigma_list_files` | Design files in this user's library, plus `shared/` copies of files opened from outside it while the agent bridge is on. Each `path` is valid for `desigma_open_file`. |
-| `desigma_open_file` | Import a native `.desigma`, `.fig`, `.pen` (Pencil), SVG, or supported JSON design into the session. For SVG, `split_artboards: true` turns each top-level `<g>` into its own page. |
+| `desigma_open_file` | Import a native `.desigma`, `.fig`, `.pen` (Pencil), SVG, or supported JSON design into the session. For SVG, `split_artboards: true` turns each top-level `<g>` into its own page; groups usvg folds (no id, transform or opacity) may land on the fallback page. |
 | `desigma_new_document` | Start an empty document with one page. |
 | `desigma_create_page` | Append an empty page with an optional background colour. |
 | `desigma_delete_page` | Delete one page and its subtree; the last page is refused. |

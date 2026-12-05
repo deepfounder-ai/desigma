@@ -82,8 +82,12 @@ pub(crate) fn convert_pages(tree: &usvg::Tree, name: &str, shapes: HashMap<Strin
     for child in tree.root().children() {
         match child {
             usvg::Node::Group(g) => {
-                let bb = g.abs_bounding_box();
+                let stroke = g.abs_stroke_bounding_box();
+                let bb = if stroke.width() > 0.0 && stroke.height() > 0.0 { stroke } else { g.abs_bounding_box() };
                 if bb.width() <= 0.0 || bb.height() <= 0.0 {
+                    // An invisible or empty group: its content, if any, must not
+                    // disappear with it.
+                    loose.push(child.clone());
                     continue;
                 }
                 let page_name = layer_name(g.id()).unwrap_or_else(|| format!("Page {}", pages.len() + 1));

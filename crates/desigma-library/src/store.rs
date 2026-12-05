@@ -165,7 +165,7 @@ pub fn load_external_with(path: &Path, split_artboards: bool) -> Result<Document
                     desigma_svg::svg_to_pages_with(&text, name, &mut || doc.alloc_id(), &opts).map_err(|e| invalid(format!("Cannot import SVG: {e}")))?;
                 for page in pages {
                     let page_id = doc.add_page(page.name);
-                    insert_svg_nodes(&mut doc, page_id, page.nodes).map_err(|e| invalid(format!("Cannot import SVG: {e}")))?;
+                    let _ = desigma_svg::insert_nodes(&mut doc, page_id, page.nodes).map_err(|e| invalid(format!("Cannot import SVG: {e}")))?;
                 }
             } else {
                 let page = doc.add_page("Page 1");
@@ -193,19 +193,6 @@ pub fn load_external_with(path: &Path, split_artboards: bool) -> Result<Document
         doc.add_page("Page 1");
     }
     Ok(doc)
-}
-
-/// Inserts a converted SVG subtree under `parent`; the rest of its nodes keep
-/// their converter-assigned parents/ids.
-fn insert_svg_nodes(doc: &mut Document, parent: desigma_doc::NodeId, mut out: desigma_svg::SvgNodes) -> Result<()> {
-    doc.images.append(&mut out.images);
-    let mut nodes = out.nodes.into_iter();
-    let Some(root) = nodes.next() else { return Ok(()) };
-    doc.insert(parent, root).map_err(|e| LibraryError::Invalid(e.to_string()))?;
-    for n in nodes {
-        doc.nodes.insert(n.id, n);
-    }
-    Ok(())
 }
 
 fn clean_name(name: &str, what: &str) -> Result<String> {
