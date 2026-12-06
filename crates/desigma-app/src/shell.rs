@@ -660,7 +660,7 @@ impl eframe::App for Shell {
         self.handle_opens(ctx);
         crate::collab::pump(&mut self.app, ctx);
         crate::aiimg::pump(&mut self.app);
-        crate::copilot::pump(&mut self.app);
+        crate::copilot::pump(&mut self.app, ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

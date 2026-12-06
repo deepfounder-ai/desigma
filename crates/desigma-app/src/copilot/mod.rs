@@ -52,11 +52,28 @@ struct Line {
     undone: bool,
 }
 
+/// Everything one request to Ollama needs, kept so a rejected answer can be sent back for a fix.
+#[derive(Clone, Default)]
+struct Turn {
+    host: String,
+    model: String,
+    system: String,
+    history: Vec<(String, String)>,
+    prompt: String,
+}
+
+struct Run {
+    rev: u64,
+    epoch: u64,
+    turn: Turn,
+    /// The model has already been told once what was wrong with its answer.
+    retried: bool,
+}
+
 enum Job {
     Chat {
         rx: Receiver<Result<String, String>>,
-        rev: u64,
-        epoch: u64,
+        run: Run,
     },
     /// `quiet`: a check made on its own, which says nothing when it succeeds.
     Models {
@@ -247,9 +264,11 @@ fn describe(app: &App, operations: &[Value]) -> Vec<String> {
                 _ => return None,
             };
             let args = &op["arguments"];
-            let name = match args["node_id"].as_u64() {
-                Some(id) => app.doc.get(NodeId(id)).map(|n| n.name.clone()),
-                None => args["name"].as_str().or_else(|| args["kind"].as_str()).map(str::to_string),
+            let made_earlier = args["node_id"].as_str().and_then(|r| r.strip_prefix('$')).and_then(|n| n.parse::<usize>().ok()).and_then(|n| operations.get(n));
+            let name = match (args["node_id"].as_u64(), made_earlier) {
+                (Some(id), _) => app.doc.get(NodeId(id)).map(|n| n.name.clone()),
+                (None, Some(earlier)) => earlier["arguments"]["name"].as_str().map(str::to_string),
+                (None, None) => args["name"].as_str().or_else(|| args["kind"].as_str()).map(str::to_string),
             };
             Some(i18n::trf(template, &[name.as_deref().unwrap_or(i18n::tr("layer"))]))
         })
@@ -280,16 +299,23 @@ pub fn send(app: &mut App, ctx: &egui::Context) {
     };
     app.copilot.host = host.clone();
     persist(app);
-    let history = app.copilot.history();
     let design = scene::snapshot(app).to_string();
-    let system = scene::system_prompt().to_string();
-    let user = format!("design:\n{design}\n\nrequest:\n{request}");
-    let rev = design_rev(app);
-    let epoch = app.copilot.epoch;
+    let turn = Turn {
+        host,
+        model,
+        system: scene::system_prompt().to_string(),
+        history: app.copilot.history(),
+        prompt: format!("design:\n{design}\n\nrequest:\n{request}"),
+    };
     app.copilot.draft.clear();
     app.copilot.push(Speaker::User, request);
-    let rx = spawn(ctx, move || ollama::chat(&host, &model, &system, &history, &user));
-    app.copilot.job = Some(Job::Chat { rx, rev, epoch });
+    let rx = spawn_chat(ctx, &turn);
+    app.copilot.job = Some(Job::Chat { rx, run: Run { rev: design_rev(app), epoch: app.copilot.epoch, turn, retried: false } });
+}
+
+fn spawn_chat(ctx: &egui::Context, turn: &Turn) -> Receiver<Result<String, String>> {
+    let turn = turn.clone();
+    spawn(ctx, move || ollama::chat(&turn.host, &turn.model, &turn.system, &turn.history, &turn.prompt))
 }
 
 /// Lists the local models and, when none is chosen, selects the first.
@@ -311,15 +337,26 @@ pub fn check_connection(app: &mut App, ctx: &egui::Context, quiet: bool) {
 }
 
 /// Finishes a background request on the UI thread.
-pub fn pump(app: &mut App) {
+pub fn pump(app: &mut App, ctx: &egui::Context) {
     let job = app.copilot.job.take();
     let Some(job) = job else { return };
     match job {
-        Job::Chat { rx, rev, epoch } => match rx.try_recv() {
-            Err(TryRecvError::Empty) => app.copilot.job = Some(Job::Chat { rx, rev, epoch }),
+        Job::Chat { rx, run } => match rx.try_recv() {
+            Err(TryRecvError::Empty) => app.copilot.job = Some(Job::Chat { rx, run }),
             Err(TryRecvError::Disconnected) => app.copilot.push(Speaker::Error, i18n::tr("Ollama returned an empty answer.")),
             Ok(Err(err)) => app.copilot.push(Speaker::Error, i18n::tr_text(&err)),
-            Ok(Ok(text)) => finish_chat(app, text, rev, epoch),
+            Ok(Ok(text)) => {
+                if let Some(problem) = finish_chat(app, &text, &run) {
+                    // nothing was applied, so tell the model what was wrong and let it answer again
+                    let mut turn = run.turn;
+                    turn.history.push(("user".into(), std::mem::take(&mut turn.prompt)));
+                    turn.history.push(("assistant".into(), text));
+                    turn.prompt =
+                        format!("That was rejected: {problem}\nReply again with the same JSON shape, using the exact argument names from the tool list.");
+                    let rx = spawn_chat(ctx, &turn);
+                    app.copilot.job = Some(Job::Chat { rx, run: Run { rev: run.rev, epoch: run.epoch, turn, retried: true } });
+                }
+            }
         },
         Job::Models { rx, quiet } => match rx.try_recv() {
             Err(TryRecvError::Empty) => app.copilot.job = Some(Job::Models { rx, quiet }),
@@ -352,21 +389,20 @@ fn finish_models(app: &mut App, names: Vec<String>, quiet: bool) {
     app.copilot.models = names;
 }
 
-fn finish_chat(app: &mut App, text: String, rev: u64, epoch: u64) {
-    let parsed = match scene::parse_reply(&text) {
-        Ok(parsed) => parsed,
-        Err(err) => {
-            app.copilot.push(Speaker::Error, i18n::tr_text(&err));
-            return;
-        }
-    };
-    if epoch != app.copilot.epoch {
-        return;
+/// Shows an answer and applies its changes. Returns what was wrong when the answer was unusable and the
+/// model has not been asked again yet; the caller then asks once more.
+fn finish_chat(app: &mut App, text: &str, run: &Run) -> Option<String> {
+    if run.epoch != app.copilot.epoch {
+        return None;
     }
-    if !parsed.operations.is_empty() && rev != design_rev(app) {
+    let parsed = match scene::parse_reply(text) {
+        Ok(parsed) => parsed,
+        Err(err) => return reject(app, run, &err, i18n::tr_text(&err).into_owned()),
+    };
+    if !parsed.operations.is_empty() && run.rev != design_rev(app) {
         app.copilot.push(Speaker::Copilot, parsed.message);
         app.copilot.push(Speaker::Error, i18n::tr("The design changed while Copilot was working, so no edits were applied."));
-        return;
+        return None;
     }
     let changes = describe(app, &parsed.operations);
     let said = !parsed.message.is_empty();
@@ -380,11 +416,19 @@ fn finish_chat(app: &mut App, text: String, rev: u64, epoch: u64) {
                 app.copilot.push(Speaker::Note, i18n::tr("Copilot did not say what to do."));
             }
         }
-        Err(err) => {
-            app.copilot.push(Speaker::Copilot, parsed.message);
-            app.copilot.push(Speaker::Error, i18n::trf("That change was not applied: {}", &[&err]));
-        }
+        // the model's own summary is left out: it describes edits that did not happen
+        Err(err) => return reject(app, run, &err, i18n::trf("That change was not applied: {}", &[&err])),
     }
+    None
+}
+
+/// An unusable answer: hand the problem back for one more try, or show `shown` once that try was used.
+fn reject(app: &mut App, run: &Run, problem: &str, shown: String) -> Option<String> {
+    if run.retried {
+        app.copilot.push(Speaker::Error, shown);
+        return None;
+    }
+    Some(problem.to_string())
 }
 
 /// Undoes the change a card describes, while it is still the latest edit.
@@ -429,6 +473,15 @@ mod tests {
         (App::new(doc), id)
     }
 
+    fn run_for(app: &App, retried: bool) -> Run {
+        Run { rev: design_rev(app), epoch: app.copilot.epoch, turn: Turn::default(), retried }
+    }
+
+    /// A model answer that updates `id` with the given JSON fields.
+    fn reply(id: NodeId, fields: &str) -> String {
+        format!("{{\"message\":\"Done.\",\"operations\":[{{\"tool\":\"desigma_update_node\",\"arguments\":{{\"node_id\":{},{fields}}}}}]}}", id.0)
+    }
+
     fn widen(id: NodeId) -> scene::Parsed {
         scene::parse_reply(&format!(
             "{{\"message\":\"Wider.\",\"operations\":[{{\"tool\":\"desigma_update_node\",\"arguments\":{{\"node_id\":{},\"width\":120}}}}]}}",
@@ -453,10 +506,8 @@ mod tests {
         let (mut app, id) = app_with_box();
         let parsed = widen(id);
         assert_eq!(describe(&app, &parsed.operations), vec!["Updated Box".to_string()]);
-        let rev = design_rev(&app);
-        let reply =
-            format!("{{\"message\":\"Wider.\",\"operations\":[{{\"tool\":\"desigma_update_node\",\"arguments\":{{\"node_id\":{},\"width\":120}}}}]}}", id.0);
-        finish_chat(&mut app, reply, rev, 0);
+        let run = run_for(&app, false);
+        assert!(finish_chat(&mut app, &reply(id, "\"width\":120"), &run).is_none());
         let card = app.copilot.lines.iter().position(|l| l.speaker == Speaker::Applied).expect("a card");
         assert_eq!(app.copilot.lines[card].changes, vec!["Updated Box".to_string()]);
         assert_eq!(app.doc.get(id).unwrap().size.x, 120.0);
@@ -468,16 +519,77 @@ mod tests {
     #[test]
     fn an_answer_for_a_cleared_chat_is_dropped() {
         let (mut app, id) = app_with_box();
-        let rev = design_rev(&app);
-        let epoch = app.copilot.epoch;
+        let run = run_for(&app, false);
         app.copilot.new_chat();
-        finish_chat(
-            &mut app,
-            format!("{{\"message\":\"x\",\"operations\":[{{\"tool\":\"desigma_update_node\",\"arguments\":{{\"node_id\":{},\"width\":120}}}}]}}", id.0),
-            rev,
-            epoch,
-        );
+        assert!(finish_chat(&mut app, &reply(id, "\"width\":120"), &run).is_none());
         assert_eq!(app.doc.get(id).unwrap().size.x, 40.0);
         assert!(app.copilot.lines.is_empty());
+    }
+
+    #[test]
+    fn a_new_screen_built_with_made_up_ids_lands_in_the_right_containers() {
+        let (mut app, _) = app_with_box();
+        let page = app.page.0;
+        // the shape a small model really answered with: guessed ids, short keys, styling on the create call
+        let text = format!(
+            "{{\"message\":\"Added.\",\"operations\":[\
+              {{\"tool\":\"desigma_create_node\",\"arguments\":{{\"id\":400,\"parent\":{page},\"kind\":\"frame\",\"name\":\"App Lock\",\"w\":390,\"h\":844,\"x\":900,\"y\":0,\"fill\":\"#F3F4FA\",\"corner_radius\":36}}}},\
+              {{\"tool\":\"desigma_create_node\",\"arguments\":{{\"id\":401,\"parent\":400,\"kind\":\"text\",\"name\":\"Title\",\"text\":\"Enter Passcode\",\"x\":20,\"y\":100,\"w\":200,\"h\":30}}}},\
+              {{\"tool\":\"desigma_set_text_style\",\"arguments\":{{\"id\":401,\"font_size\":24}}}}]}}"
+        );
+        let parsed = scene::parse_reply(&text).unwrap();
+        assert_eq!(describe(&app, &parsed.operations), vec!["Created App Lock", "Styled App Lock", "Created Title", "Text style of Title"]);
+        let run = run_for(&app, false);
+        assert!(finish_chat(&mut app, &text, &run).is_none(), "{:?}", app.copilot.lines.iter().map(|l| &l.text).collect::<Vec<_>>());
+        let screen = *app.doc.get(app.page).unwrap().children.last().unwrap();
+        let screen = app.doc.get(screen).unwrap();
+        assert_eq!(screen.name, "App Lock");
+        assert_eq!(screen.children.len(), 1);
+        assert_eq!(app.doc.get(screen.children[0]).unwrap().name, "Title");
+    }
+
+    #[test]
+    fn a_rejected_answer_is_sent_back_once_and_never_claims_success() {
+        let (mut app, id) = app_with_box();
+        let bad = reply(id, "\"bogus\":1");
+        let (first, second) = (run_for(&app, false), run_for(&app, true));
+        let problem = finish_chat(&mut app, &bad, &first).expect("asks the model again");
+        assert!(problem.contains("bogus"), "{problem}");
+        assert!(app.copilot.lines.is_empty());
+        assert!(finish_chat(&mut app, &bad, &second).is_none());
+        assert!(app.copilot.lines.iter().all(|l| l.speaker == Speaker::Error));
+        assert_eq!(app.copilot.lines.len(), 1);
+        assert_eq!(app.doc.get(id).unwrap().size.x, 40.0);
+    }
+
+    /// Runs the real request against a local model, the way the panel does: one answer, one retry.
+    /// `COPILOT_LIVE_MODEL=gemma4:12b cargo test -p desigma-app live_ -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a running Ollama"]
+    fn live_model_adds_a_screen() {
+        let model = std::env::var("COPILOT_LIVE_MODEL").expect("set COPILOT_LIVE_MODEL");
+        let (mut app, _) = app_with_box();
+        let request = "Add one more screen at the very end, an App Lock screen with a title, a passcode box and an unlock button";
+        let mut turn = Turn {
+            host: DEFAULT_HOST.into(),
+            model,
+            system: scene::system_prompt().to_string(),
+            history: Vec::new(),
+            prompt: format!("design:\n{}\n\nrequest:\n{request}", scene::snapshot(&app)),
+        };
+        for retried in [false, true] {
+            let text = ollama::chat(&turn.host, &turn.model, &turn.system, &turn.history, &turn.prompt).expect("ollama answered");
+            println!("attempt (retried={retried}): {text}");
+            let run = run_for(&app, retried);
+            let Some(problem) = finish_chat(&mut app, &text, &run) else { break };
+            println!("rejected: {problem}");
+            turn.history.push(("user".into(), std::mem::take(&mut turn.prompt)));
+            turn.history.push(("assistant".into(), text));
+            turn.prompt = format!("That was rejected: {problem}\nReply again with the same JSON shape, using the exact argument names from the tool list.");
+        }
+        let lines: Vec<_> = app.copilot.lines.iter().map(|l| (l.text.clone(), l.changes.clone())).collect();
+        println!("{lines:?}");
+        assert!(app.copilot.lines.iter().any(|l| l.speaker == Speaker::Applied), "nothing was applied");
+        assert!(app.copilot.lines.iter().all(|l| l.speaker != Speaker::Error));
     }
 }
