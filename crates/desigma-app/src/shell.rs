@@ -584,7 +584,11 @@ impl Shell {
     /// Right-click on the canvas selects the layer under the pointer and opens the selection menu.
     fn context_menu(&mut self, ui: &egui::Ui, canvas_rect: Rect) {
         let (clicked, pos) = ui.ctx().input(|i| (i.pointer.secondary_clicked(), i.pointer.interact_pos()));
-        let Some(pos) = pos.filter(|p| clicked && canvas_rect.contains(*p) && !self.app.vars.open) else { return };
+        let Some(pos) = pos.filter(|p| {
+            clicked && canvas_rect.contains(*p) && !self.app.vars.open && self.app.file_dialog.is_none() && !crate::widgets::pointer_over_popup(ui.ctx())
+        }) else {
+            return;
+        };
         let app = &mut self.app;
         if !matches!(app.canvas.inter, canvas::Interaction::None) || app.canvas.text.is_some() {
             return;
@@ -629,7 +633,7 @@ impl eframe::App for Shell {
     /// uses it to move keyboard focus between widgets.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.app.file_dialog.is_some() {
-            raw.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
+            raw.events.retain(|e| matches!(e, egui::Event::Key { pressed: false, .. }) || !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
             return;
         }
         if self.app.plugins.open {
@@ -781,7 +785,18 @@ impl Shell {
         self.app.poll_file_dialog(&ctx);
         self.drive_screenshot(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
-            if self.app.file_dialog.is_some() {
+            let mut cancel_for_dialog = false;
+            if let Some(pending) = self.app.file_dialog.as_mut() {
+                if !pending.close_requested {
+                    pending.close_requested = true;
+                    cancel_for_dialog = true;
+                } else {
+                    self.app.file_dialog = None;
+                    self.app.after_save = None;
+                    crate::widgets::set_modal_active(&ctx, false);
+                }
+            }
+            if cancel_for_dialog {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             } else if !self.app.force_close && self.app.home.is_none() && self.app.has_unsaved_work() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

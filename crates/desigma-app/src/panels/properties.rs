@@ -1293,14 +1293,16 @@ pub(crate) fn picker_popup(app: &mut App, ui: &mut Ui, region: Rect) {
             |d| d.add_filter("Images", &crate::canvas::interact::IMAGE_EXTENSIONS[..4]).pick_file(),
             |app, path| match std::fs::read(&path).map_err(|_| "Cannot read image".to_string()).and_then(crate::canvas::interact::prepare_image) {
                 Ok((bytes, _, _)) => {
-                    let key = format!("img-{}", app.doc.images.len() + 1);
-                    app.doc.images.insert(key.clone(), bytes);
                     if let Some(mut pk) = app.props.picker.take() {
-                        pk.paint.kind = PaintKind::Image { image_ref: key, scale_mode: ImageScaleMode::Fill };
-                        pk.paint.opacity = 1.0;
-                        pk.tx.ed.revert(&mut app.doc);
-                        apply_picker(&mut app.doc, &mut pk);
-                        app.changed();
+                        if pk.ids.iter().any(|id| app.doc.get(*id).is_some()) {
+                            let key = format!("img-{}", app.doc.images.len() + 1);
+                            app.doc.images.insert(key.clone(), bytes);
+                            pk.paint.kind = PaintKind::Image { image_ref: key, scale_mode: ImageScaleMode::Fill };
+                            pk.paint.opacity = 1.0;
+                            pk.tx.ed.revert(&mut app.doc);
+                            apply_picker(&mut app.doc, &mut pk);
+                            app.changed();
+                        }
                         app.props.picker = Some(pk);
                     }
                 }

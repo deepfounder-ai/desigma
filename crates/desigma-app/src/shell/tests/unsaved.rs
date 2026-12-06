@@ -371,12 +371,16 @@ fn file_dialog_overlay_cancels_window_close() {
 
     let cmds = run_close_request(&mut s);
     assert!(cmds.contains(&egui::ViewportCommand::CancelClose));
+    assert!(s.app().file_dialog.is_some());
     assert!(!s.app().pending_close);
     assert!(!s.app().force_close);
 
-    mock.send(None);
-    s.frame(vec![]);
+    // A second close request drops the hung dialog and allows closing.
+    let cmds2 = run_close_request(&mut s);
+    assert!(!cmds2.contains(&egui::ViewportCommand::CancelClose));
     assert!(s.app().file_dialog.is_none());
+
+    let _ = mock;
 }
 
 #[test]
@@ -399,12 +403,54 @@ fn file_dialog_overlay_blocks_shortcuts_and_text_input() {
     let mut raw = egui::RawInput {
         events: vec![
             egui::Event::Key { key: Key::R, physical_key: Some(Key::R), pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            egui::Event::Key { key: Key::R, physical_key: Some(Key::R), pressed: false, repeat: false, modifiers: Modifiers::NONE },
             egui::Event::Text("abc".into()),
         ],
         ..Default::default()
     };
     s.shell.raw_input_hook(&s.ctx.clone(), &mut raw);
-    assert!(raw.events.is_empty(), "key and text events must be stripped while file_dialog is open");
+    assert_eq!(raw.events.len(), 1, "only key release events should remain while file_dialog is open");
+    assert!(matches!(raw.events[0], egui::Event::Key { pressed: false, .. }));
+
+    mock.send(None);
+    s.frame(vec![]);
+    assert!(s.app().file_dialog.is_none());
+}
+
+#[test]
+fn file_dialog_drops_stale_result_after_document_switch() {
+    let mut s = Sim::new();
+    let mock = s.shell.app.mock_next_file_dialog();
+    let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+    let ran_cb = ran.clone();
+    s.shell.app.after_save = Some(crate::unsaved::AfterSave::Close);
+    s.shell.app.pick_file_async(|d| d.pick_file(), move |_, _| ran_cb.set(true));
+    assert!(s.app().file_dialog.is_some());
+
+    // An external document switch bumps doc_generation and clears after_save.
+    s.shell.app.replace_document(desigma_doc::Document::new("Switched"), None);
+    assert!(s.app().after_save.is_none());
+
+    // Even if the old dialog completes with a path, the stale callback is dropped.
+    mock.send(Some(PathBuf::from("/tmp/stale.fig")));
+    s.frame(vec![]);
+    assert!(!ran.get(), "stale file dialog callback must not run after document switch");
+    assert!(s.app().file_dialog.is_none());
+    assert!(s.app().after_save.is_none());
+}
+
+#[test]
+fn file_dialog_blocks_canvas_right_click_context_menu() {
+    let mut s = Sim::with(Options { select: None, ..Default::default() });
+    let at = s.app().canvas_rect.center();
+    let mock = s.shell.app.mock_next_file_dialog();
+    s.shell.app.pick_file_async(|d| d.pick_file(), |_, _| {});
+    s.frame(vec![]);
+    assert!(s.app().file_dialog.is_some());
+
+    s.right_click(at);
+    assert!(s.app().ui.ctx_menu.is_none(), "canvas right-click must not open context menu while file_dialog is open");
+    assert!(s.app().selection.is_empty(), "canvas right-click must not select layer while file_dialog is open");
 
     mock.send(None);
     s.frame(vec![]);

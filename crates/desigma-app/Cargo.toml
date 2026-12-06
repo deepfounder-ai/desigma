@@ -1,6 +1,6 @@
 [package]
 name = "desigma-app"
-description = "One-Ship Designer desktop editor (based on desigma)"
+description = "desigma desktop editor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

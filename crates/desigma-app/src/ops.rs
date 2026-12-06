@@ -809,9 +809,8 @@ impl App {
         self.selection.clear();
         self.hover = None;
         self.file_path = path;
-        self.agent_lock_active = false;
-        self.agent_lock_dismissed = false;
-        self.agent_lock_next_check = None;
+        self.doc_generation = self.doc_generation.wrapping_add(1);
+        self.after_save = None;
         self.file_hash = Some(crate::home::session::doc_hash(&self.doc));
         if let Some(b) = &self.bridge.bridge {
             b.update_document(&self.doc.name, self.file_path.as_deref());

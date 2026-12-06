@@ -57,6 +57,8 @@ type DialogCallback = Box<dyn FnOnce(&mut App, DialogResult)>;
 pub struct PendingFileDialog {
     rx: Receiver<DialogResult>,
     on_done: DialogCallback,
+    doc_generation: u64,
+    pub(crate) close_requested: bool,
 }
 
 #[cfg(test)]
@@ -112,6 +114,8 @@ impl App {
                         on_done(app, path);
                     }
                 }),
+                doc_generation: self.doc_generation,
+                close_requested: false,
             });
             return;
         }
@@ -162,7 +166,7 @@ impl App {
         std::thread::spawn(move || {
             let _ = tx.send(dialog());
         });
-        self.file_dialog = Some(PendingFileDialog { rx, on_done: Box::new(on_done) });
+        self.file_dialog = Some(PendingFileDialog { rx, on_done: Box::new(on_done), doc_generation: self.doc_generation, close_requested: false });
     }
 
     /// Polls any active background file dialog and dispatches its callback.
@@ -172,17 +176,21 @@ impl App {
         match pending.rx.try_recv() {
             Ok(result) => {
                 let Some(pending) = self.file_dialog.take() else { return };
-                (pending.on_done)(self, result);
-                if let Some(after) = self.after_save.take() {
-                    if !self.edits_unsaved() {
-                        self.perform_after_save(after, ctx);
+                if self.doc_generation == pending.doc_generation {
+                    (pending.on_done)(self, result);
+                    if let Some(after) = self.after_save.take() {
+                        if !self.edits_unsaved() {
+                            self.perform_after_save(after, ctx);
+                        }
                     }
+                } else {
+                    self.after_save = None;
                 }
                 crate::widgets::set_modal_active(ctx, self.file_dialog.is_some());
                 ctx.request_repaint();
             }
             Err(TryRecvError::Empty) => {
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
             Err(TryRecvError::Disconnected) => {
                 self.file_dialog = None;
@@ -194,11 +202,12 @@ impl App {
 
     /// Renders a full-window modal overlay above popups while a native file picker is open.
     pub fn file_dialog_overlay(&self, ctx: &egui::Context) {
-        if self.file_dialog.is_none() {
+        let Some(pending) = self.file_dialog.as_ref() else {
             return;
-        }
+        };
+        let close_requested = pending.close_requested;
         let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::new("file-dialog-overlay"))
+        let area = egui::Area::new(egui::Id::new("file-dialog-overlay"))
             .order(egui::Order::Tooltip)
             .fixed_pos(screen.min)
             .default_size(screen.size())
@@ -210,13 +219,26 @@ impl App {
                 let p = ui.painter().clone();
                 p.rect_filled(screen, 0.0, egui::Color32::from_black_alpha(110));
                 let msg = crate::i18n::tr("Waiting for file dialog\u{2026}");
+                let hint = close_requested.then(|| crate::i18n::tr("Close window again to force close"));
                 let font = crate::theme::font_body_strong();
-                let w = (crate::widgets::text_width(&p, msg, &font) + 40.0).max(220.0);
-                let rect = egui::Rect::from_center_size(screen.center() - egui::vec2(0.0, 24.0), egui::vec2(w, 48.0));
+                let hint_font = crate::theme::font_small();
+                let mut w = crate::widgets::text_width(&p, msg, &font) + 40.0;
+                if let Some(h) = hint {
+                    w = w.max(crate::widgets::text_width(&p, h, &hint_font) + 40.0);
+                }
+                w = w.max(220.0);
+                let h = if hint.is_some() { 64.0 } else { 48.0 };
+                let rect = egui::Rect::from_center_size(screen.center() - egui::vec2(0.0, 24.0), egui::vec2(w, h));
                 crate::widgets::elevation_shadow(&p, rect, crate::theme::MENU_RADIUS);
                 crate::widgets::menu_panel(&p, rect, crate::theme::MENU_RADIUS);
-                p.text(rect.center(), egui::Align2::CENTER_CENTER, msg, font, crate::theme::TEXT);
+                if let Some(h_text) = hint {
+                    p.text(rect.center() - egui::vec2(0.0, 9.0), egui::Align2::CENTER_CENTER, msg, font, crate::theme::TEXT);
+                    p.text(rect.center() + egui::vec2(0.0, 10.0), egui::Align2::CENTER_CENTER, h_text, hint_font, crate::theme::TEXT_SECONDARY);
+                } else {
+                    p.text(rect.center(), egui::Align2::CENTER_CENTER, msg, font, crate::theme::TEXT);
+                }
                 crate::widgets::record(ui, "file-dialog-overlay", rect);
             });
+        ctx.move_to_top(area.response.layer_id);
     }
 }

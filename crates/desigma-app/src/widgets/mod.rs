@@ -41,12 +41,13 @@ pub fn popover_dismiss_input(ctx: &egui::Context) -> (bool, Option<Pos2>, bool) 
     ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos(), i.key_pressed(egui::Key::Escape)))
 }
 
-/// True while the pointer is over a popup, menu, or modal overlay (foreground or tooltip area).
+/// True while the pointer is over a popup, menu, or the file-dialog modal overlay.
 pub fn pointer_over_popup(ctx: &egui::Context) -> bool {
     if modal_active(ctx) {
         return true;
     }
-    ctx.input(|i| i.pointer.latest_pos()).is_some_and(|p| ctx.layer_id_at(p).is_some_and(|l| matches!(l.order, egui::Order::Foreground | egui::Order::Tooltip)))
+    let overlay_id = egui::Id::new("file-dialog-overlay");
+    ctx.input(|i| i.pointer.latest_pos()).is_some_and(|p| ctx.layer_id_at(p).is_some_and(|l| l.order == egui::Order::Foreground || l.id == overlay_id))
 }
 
 /// Width of a string in the given font.
