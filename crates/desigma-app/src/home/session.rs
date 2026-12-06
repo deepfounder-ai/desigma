@@ -98,6 +98,7 @@ impl App {
                 }
                 self.lib = Some(lib);
                 self.load_ai_settings();
+                self.load_copilot_settings();
             }
             Err(e) => self.show_toast(format!("Cannot open the library at {}: {e}", root.display()), true),
         }

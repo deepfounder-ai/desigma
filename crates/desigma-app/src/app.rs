@@ -210,6 +210,8 @@ pub struct App {
     pub force_close: bool,
     /// AI images: the OpenRouter settings, the open dialog and running requests (see `aiimg`).
     pub ai: crate::aiimg::AiState,
+    /// Local Ollama copilot (see `copilot`).
+    pub copilot: crate::copilot::CopilotState,
     /// Watching the open file for changes made by other programs (see `extwatch.rs`).
     pub ext_watch: Option<crate::extwatch::Watch>,
 }
@@ -271,6 +273,7 @@ impl App {
             pending_close: false,
             force_close: false,
             ai: Default::default(),
+            copilot: Default::default(),
             ext_watch: None,
         }
     }

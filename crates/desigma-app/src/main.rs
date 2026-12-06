@@ -12,6 +12,7 @@ mod clipboard;
 mod collab;
 mod comments;
 mod comp_ops;
+mod copilot;
 mod crash;
 mod decks;
 mod demo;

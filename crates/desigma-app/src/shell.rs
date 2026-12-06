@@ -507,6 +507,8 @@ impl Shell {
                     app.close_find();
                 } else if app.layers.filter_open {
                     app.close_layer_filter();
+                } else if app.copilot.open {
+                    app.copilot.open = false;
                 } else if app.tool != Tool::Move {
                     app.tool = Tool::Move;
                 } else {
@@ -658,6 +660,7 @@ impl eframe::App for Shell {
         self.handle_opens(ctx);
         crate::collab::pump(&mut self.app, ctx);
         crate::aiimg::pump(&mut self.app);
+        crate::copilot::pump(&mut self.app);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -816,10 +819,12 @@ impl Shell {
         let right_w = if board { 0.0 } else { theme::RIGHT_PANEL_WIDTH + theme::BORDER_WIDTH };
         let right_rect = Rect::from_min_max(Pos2::new(full.right() - right_w, full.top()), full.max);
         let canvas_left = if self.app.ui.left_collapsed { rail_rect.right() } else { left_rect.right() };
+        let copilot_w = crate::copilot::dock_width(self.app.copilot.open, right_rect.left() - canvas_left);
+        let copilot_rect = Rect::from_min_max(Pos2::new(right_rect.left() - copilot_w, full.top()), Pos2::new(right_rect.left(), full.bottom()));
         let deck = self.app.is_deck();
         let notes_h = if deck { 132.0_f32.min(full.height() * 0.28) } else { 0.0 };
-        let canvas_rect = Rect::from_min_max(Pos2::new(canvas_left, full.top()), Pos2::new(right_rect.left(), full.bottom() - notes_h));
-        let notes_rect = Rect::from_min_max(Pos2::new(canvas_left, canvas_rect.bottom()), Pos2::new(right_rect.left(), full.bottom()));
+        let canvas_rect = Rect::from_min_max(Pos2::new(canvas_left, full.top()), Pos2::new(right_rect.left() - copilot_w, full.bottom() - notes_h));
+        let notes_rect = Rect::from_min_max(Pos2::new(canvas_left, canvas_rect.bottom()), Pos2::new(right_rect.left() - copilot_w, full.bottom()));
         // Motion mode: the timeline docks under the canvas and the toolbar floats above it.
         let motion_on = self.app.motion.enabled && !board && !deck;
         let (canvas_rect, timeline_rect) = if motion_on {
@@ -897,6 +902,9 @@ impl Shell {
                     canvas_rect_for_toolbar(full)
                 };
                 toolbar::show(&mut self.app, ui, tb);
+            }
+            if copilot_w > 0.0 {
+                crate::copilot::ui::show(&mut self.app, ui, copilot_rect);
             }
             crate::history::banner::show(&mut self.app, ui, canvas_rect);
             crate::collab::ui::banner(&mut self.app, ui, canvas_rect);
