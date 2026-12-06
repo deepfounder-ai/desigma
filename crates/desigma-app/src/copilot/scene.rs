@@ -12,7 +12,7 @@ const SYSTEM: &str = "\
 You are the design copilot inside desigma. You see the open design as JSON and you change it by returning JSON only, with no markdown.\n\
 Reply with one object: {\"message\":\"short note to the user\",\"operations\":[...]}.\n\
 operations is a list of {\"tool\":\"...\",\"arguments\":{...}} applied together as one undo step. Use at most 40. Use an empty list when the user is only asking a question.\n\
-Coordinates are parent-relative. Node ids are the integers in the design. A node created earlier in this same list is referred to as \"$0\", \"$1\", ... (the operation index) in later arguments.\n\
+Coordinates are parent-relative. Node ids are the integers in the design, passed as node_id. A node created earlier in this same list is referred to as \"$0\", \"$1\", ... (the operation index) in later arguments.\n\
 Change only what the user asked for. Do not invent ids. If \"truncated\" is true, the list is incomplete: work from the nodes that are listed, especially those with \"selected\": true.\n\
 Tools and arguments (omit anything you are not changing):\n\
 - desigma_create_node: parent_id, kind (frame, rectangle, ellipse or text), name, text, x, y, width, height\n\
@@ -184,11 +184,17 @@ pub fn parse_reply(text: &str) -> Result<Parsed, String> {
         if !super::TOOLS.contains(&tool) {
             return Err(format!("Copilot tried an unsupported action ({tool})."));
         }
-        let arguments = match op.get("arguments") {
+        let mut arguments = match op.get("arguments") {
             None | Some(Value::Null) => json!({}),
             Some(v) if v.is_object() => v.clone(),
             Some(_) => return Err(format!("Change {index} has arguments that are not an object.")),
         };
+        // the snapshot calls the layer id "id", so small models often echo that instead of "node_id"
+        if let Some(map) = arguments.as_object_mut().filter(|m| !m.contains_key("node_id")) {
+            if let Some(id) = map.remove("id") {
+                map.insert("node_id".into(), id);
+            }
+        }
         operations.push(json!({"tool": tool, "arguments": arguments}));
     }
     if operations.len() > 40 {
@@ -248,6 +254,9 @@ mod tests {
         let prose = parse_reply("The title is Inter.").unwrap();
         assert!(prose.operations.is_empty());
         assert_eq!(prose.message, "The title is Inter.");
+        let echoed =
+            parse_reply("{\"message\":\"ok\",\"operations\":[{\"tool\":\"desigma_update_node\",\"arguments\":{\"id\":4,\"name\":\"Dashboard\"}}]}").unwrap();
+        assert_eq!(echoed.operations[0]["arguments"], json!({"node_id": 4, "name": "Dashboard"}));
         assert!(parse_reply("{\"message\":\"no\",\"operations\":[{\"tool\":\"desigma_save_file\",\"arguments\":{}}]}").is_err());
     }
 }

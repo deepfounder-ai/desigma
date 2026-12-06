@@ -9,6 +9,8 @@ use std::time::Duration;
 const CHAT_TIMEOUT: Duration = Duration::from_secs(180);
 const TAGS_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_BODY: u64 = 1 << 20;
+/// Enough for the page snapshot and a few turns; a model's default window can be 256k, which spills a big model onto the CPU.
+const NUM_CTX: u32 = 16384;
 
 /// `http://127.0.0.1:11434` with no path, user, query or fragment.
 pub fn normalize_host(input: &str) -> Result<String, String> {
@@ -48,8 +50,9 @@ pub fn chat(host: &str, model: &str, system: &str, history: &[(String, String)],
         "model": model,
         "stream": false,
         "format": "json",
+        "think": false,
         "messages": messages,
-        "options": {"temperature": 0.2}
+        "options": {"temperature": 0.2, "num_ctx": NUM_CTX}
     });
     let value = post(&host, "/api/chat", &body, CHAT_TIMEOUT)?;
     let text = value["message"]["content"].as_str().unwrap_or("").trim().to_string();

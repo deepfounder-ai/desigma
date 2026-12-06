@@ -253,6 +253,7 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
                 app.show_toast("Open a design to use Copilot", false);
             } else {
                 app.copilot.open = !app.copilot.open;
+                app.copilot.focus = app.copilot.open;
             }
         }
         Action::ToggleGpu => app.toggle_gpu(),

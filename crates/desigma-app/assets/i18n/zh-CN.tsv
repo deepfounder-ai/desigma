@@ -469,20 +469,46 @@ Combine standalone components, not variants	只能合并独立组件，不能合
 
 # ---- copilot
 Copilot	副驾驶
-You	你
+New chat	新对话
+Ollama settings	Ollama 设置
+Ask Copilot	询问副驾驶
+Describe a change in plain words. It reads this design and edits it on your computer with Ollama.	用简单的话描述要改什么。它会阅读这个设计，并通过本机的 Ollama 修改。
+Summarize what is on this page	概括这个页面的内容
+Add a title text at the top	在顶部添加标题文字
+Rename the layers so they describe their content	重命名图层，使名称与内容相符
+Make this 20% wider	把它加宽 20%
+Change the fill color to blue	把填充色改为蓝色
+Round the corners and add a border	添加圆角和边框
+Whole page	整个页面
+{} layers selected	已选中 {} 个图层
+Select model	选择模型
+Choose an Ollama model first.	请先选择 Ollama 模型。
+Stop	停止
+Stopped	已停止
+Undone	已撤销
+1 change applied	已应用 1 项修改
+{} changes applied	已应用 {} 项修改
+and {} more	另外 {} 项
+layer	图层
+Created {}	已创建 {}
+Updated {}	已更新 {}
+Deleted {}	已删除 {}
+Moved {}	已移动 {}
+Styled {}	已设置 {} 的样式
+Text style of {}	{} 的文字样式
+Auto layout of {}	{} 的自动布局
+Layout of {}	{} 的布局
+Duplicated {}	已复制 {}
 Open a design to use Copilot	打开设计文件后才能使用副驾驶
 Ollama host	Ollama 地址
 Check connection	检查连接
 Send	发送
 Ask Copilot to change this design	告诉副驾驶要改什么
 Thinking…	正在思考…
-Copilot uses a local Ollama model and can read and edit this design.	副驾驶使用本机的 Ollama 模型，可以阅读并修改这个设计。
-Set an Ollama model name first.	请先填写 Ollama 模型名称。
 Ollama returned an empty answer.	Ollama 没有返回内容。
 No Ollama models yet. Run ollama pull llama3.2	还没有 Ollama 模型。请运行 ollama pull llama3.2
 Connected. Models: {}	已连接。模型：{}
 The design changed while Copilot was working, so no edits were applied.	副驾驶工作时设计已改变，因此没有应用修改。
-Updated the design.	已更新设计。
 Copilot did not say what to do.	副驾驶没有说明要做什么。
 That change was not applied: {}	未能应用这次修改：{}
 Host must be a local Ollama URL, such as http://127.0.0.1:11434	地址必须是本机 Ollama 的 URL，例如 http://127.0.0.1:11434
