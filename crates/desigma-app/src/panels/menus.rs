@@ -120,8 +120,6 @@ pub enum Action {
     AiGenerate,
     /// Object -> Edit image with AI…
     AiEdit,
-    /// View -> Copilot: local model that can read and edit the open design.
-    Copilot,
     /// Preferences -> Language -> ...
     SetLanguage(crate::i18n::Lang),
     /// Help -> Check for updates.
@@ -248,14 +246,6 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
         Action::AiSettings => app.open_ai_settings(ctx, None),
         Action::AiGenerate => app.open_ai_generate(ctx),
         Action::AiEdit => app.open_ai_edit(ctx),
-        Action::Copilot => {
-            if app.home.is_some() {
-                app.show_toast("Open a design to use Copilot", false);
-            } else {
-                app.copilot.open = !app.copilot.open;
-                app.copilot.focus = app.copilot.open;
-            }
-        }
         Action::ToggleGpu => app.toggle_gpu(),
         Action::ToggleUpdateCheck => app.toggle_update_check(),
         Action::ToggleAgentBridge => app.toggle_agent_bridge(ctx),
@@ -438,7 +428,6 @@ fn main_nodes(app: &App) -> Vec<Node> {
         leaf("Layout guides", "Ctrl+Shift+4", Action::ToggleLayoutGrids).on(!app.ui.hide_layout_grids),
         leaf("Rulers", "Shift+R", Action::ToggleRulers).on(app.ui.rulers),
         leaf("Show/Hide UI", "Ctrl+\\", Action::ToggleSidebar).on(!app.ui.left_collapsed),
-        leaf("Copilot", "", Action::Copilot).on(app.copilot.open).sep(),
     ];
     let object = vec![
         leaf("Group selection", "Ctrl+G", Action::Group).off(!has_sel),

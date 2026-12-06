@@ -214,8 +214,6 @@ mod tests {
         ("collab/reconnect.rs", include_str!("collab/reconnect.rs")),
         ("collab/ui.rs", include_str!("collab/ui.rs")),
         ("comments/mod.rs", include_str!("comments/mod.rs")),
-        ("copilot/mod.rs", include_str!("copilot/mod.rs")),
-        ("copilot/ui.rs", include_str!("copilot/ui.rs")),
         ("comp_ops.rs", include_str!("comp_ops.rs")),
         ("dev/compare.rs", include_str!("dev/compare.rs")),
         ("dev/mod.rs", include_str!("dev/mod.rs")),

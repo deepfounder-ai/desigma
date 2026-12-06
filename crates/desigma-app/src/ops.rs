@@ -808,7 +808,6 @@ impl App {
         self.comments.close_popovers();
         self.selection.clear();
         self.hover = None;
-        self.copilot.note_replaced();
         self.file_path = path;
         self.file_hash = Some(crate::home::session::doc_hash(&self.doc));
         if let Some(b) = &self.bridge.bridge {
