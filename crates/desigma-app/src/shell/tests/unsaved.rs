@@ -375,12 +375,31 @@ fn file_dialog_overlay_cancels_window_close() {
     assert!(!s.app().pending_close);
     assert!(!s.app().force_close);
 
-    // A second close request drops the hung dialog and allows closing.
-    let cmds2 = run_close_request(&mut s);
-    assert!(!cmds2.contains(&egui::ViewportCommand::CancelClose));
+    mock.send(None);
+    s.frame(vec![]);
     assert!(s.app().file_dialog.is_none());
+}
 
-    let _ = mock;
+#[test]
+fn file_dialog_overlay_cancel_button_dismisses_hung_dialog_and_allows_close() {
+    let mut s = Sim::new();
+    let _mock = s.shell.app.mock_next_file_dialog();
+    s.shell.app.after_save = Some(crate::unsaved::AfterSave::Close);
+    s.shell.app.open_dialog();
+    s.frame(vec![]);
+    assert!(s.app().file_dialog.is_some());
+    assert!(crate::widgets::modal_active(&s.ctx));
+
+    // Clicking the Cancel button on the overlay dismisses the hung dialog and clears modal state.
+    let cancel_pos = s.rect_of("file-dialog-cancel").center();
+    s.click(cancel_pos);
+    assert!(s.app().file_dialog.is_none());
+    assert!(s.app().after_save.is_none());
+    assert!(!crate::widgets::modal_active(&s.ctx));
+
+    // Normal closing works afterward.
+    let cmds = run_close_request(&mut s);
+    assert!(!cmds.contains(&egui::ViewportCommand::CancelClose));
 }
 
 #[test]

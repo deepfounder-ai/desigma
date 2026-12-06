@@ -785,18 +785,7 @@ impl Shell {
         self.app.poll_file_dialog(&ctx);
         self.drive_screenshot(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
-            let mut cancel_for_dialog = false;
-            if let Some(pending) = self.app.file_dialog.as_mut() {
-                if !pending.close_requested {
-                    pending.close_requested = true;
-                    cancel_for_dialog = true;
-                } else {
-                    self.app.file_dialog = None;
-                    self.app.after_save = None;
-                    crate::widgets::set_modal_active(&ctx, false);
-                }
-            }
-            if cancel_for_dialog {
+            if self.app.file_dialog.is_some() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             } else if !self.app.force_close && self.app.home.is_none() && self.app.has_unsaved_work() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
