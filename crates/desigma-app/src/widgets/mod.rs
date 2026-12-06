@@ -4,6 +4,7 @@
 pub trait Key: std::hash::Hash + std::fmt::Debug {}
 impl<T: std::hash::Hash + std::fmt::Debug> Key for T {}
 
+pub mod bidi;
 pub mod field;
 pub mod menu;
 pub mod picker;
@@ -23,8 +24,14 @@ pub fn text_width(p: &Painter, s: &str, font: &FontId) -> f32 {
     p.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x
 }
 
-/// Shortens `s` with an ellipsis so that it fits `max_w`.
+/// Shortens `s` with an ellipsis so that it fits `max_w`, in the order to paint it: right-to-left
+/// text (Hebrew, Arabic) comes back reordered by [`bidi::display`]. For painting only.
 pub fn elide(p: &Painter, s: &str, font: &FontId, max_w: f32) -> String {
+    bidi::display(&elide_logical(p, s, font, max_w)).into_owned()
+}
+
+/// [`elide`] in logical order: the ellipsis goes at the end of the text, whatever its direction.
+fn elide_logical(p: &Painter, s: &str, font: &FontId, max_w: f32) -> String {
     if text_width(p, s, font) <= max_w {
         return s.to_string();
     }

@@ -622,6 +622,21 @@ const CJK_FONTS: &[&str] = &[
 ];
 const KOREAN_FONTS: &[&str] =
     &["/System/Library/Fonts/AppleSDGothicNeo.ttc", "C:\\Windows\\Fonts\\malgun.ttf", "/usr/share/fonts/truetype/nanum/NanumGothic.ttf"];
+/// System fonts with Hebrew and Arabic (first found wins), for the same labels. Appended after the
+/// CJK fonts, so text those already drew keeps its font. Word order is fixed by `widgets::bidi`.
+const RTL_FONTS: &[&str] = &[
+    // Windows
+    "C:\\Windows\\Fonts\\segoeui.ttf",
+    "C:\\Windows\\Fonts\\arial.ttf",
+    // macOS
+    "/System/Library/Fonts/ArialHB.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    // Linux (fonts-dejavu-core, fonts-noto)
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
+];
 
 fn install_cjk_fallback(ctx: &egui::Context) {
     // Tests lay out text deterministically, whatever fonts the machine has.
@@ -633,8 +648,9 @@ fn install_cjk_fallback(ctx: &egui::Context) {
         let cjk = first_readable(CJK_FONTS);
         // Noto Sans CJK already covers Hangul.
         let korean = if cjk.as_ref().is_some_and(|(p, _)| p.contains("NotoSansCJK")) { None } else { first_readable(KOREAN_FONTS) };
+        let rtl = first_readable(RTL_FONTS);
         let mut added = false;
-        for (name, found) in [("ui-cjk", cjk), ("ui-korean", korean)] {
+        for (name, found) in [("ui-cjk", cjk), ("ui-korean", korean), ("ui-rtl", rtl)] {
             let Some((_, bytes)) = found else { continue };
             let families = [
                 FontFamily::Proportional,
