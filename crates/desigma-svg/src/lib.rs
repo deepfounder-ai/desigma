@@ -69,6 +69,17 @@ pub struct ImportOptions {
     /// Folder of the SVG file. `<image href>` paths relative to it are loaded (only files
     /// inside it); without it only embedded `data:` images are used.
     pub base_dir: Option<PathBuf>,
+    /// Turn each top-level `<g>` into its own page instead of one page holding
+    /// every group. Used when opening an SVG as a document (`svg_to_pages_with`);
+    /// the single-frame helpers (`import_svg*`) ignore it.
+    pub split_artboards: bool,
+}
+
+/// One page of a converted SVG and the frame placed on it.
+#[derive(Clone, Debug)]
+pub struct SvgPage {
+    pub name: String,
+    pub nodes: SvgNodes,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -126,6 +137,26 @@ pub fn svg_to_nodes_with(svg: &str, name: &str, alloc: &mut dyn FnMut() -> NodeI
     Ok(convert::convert_tree(&tree, name, scanned.shapes, alloc))
 }
 
+/// Converts `svg` into one page per top-level `<g>` when
+/// [`ImportOptions::split_artboards`] is set (a loose top-level element page is
+/// appended when needed); otherwise one page named `name`. Each page carries a
+/// frame sized to its artboard, ready to insert under a document page.
+pub fn svg_to_pages_with(svg: &str, name: &str, alloc: &mut dyn FnMut() -> NodeId, import: &ImportOptions) -> Result<Vec<SvgPage>, SvgError> {
+    let scanned = scan::prescan(svg);
+    let opt = options(import.base_dir.as_deref());
+    let tree = usvg::Tree::from_str(&scanned.svg, &opt).map_err(|e| SvgError::Parse(e.to_string()))?;
+    let size = tree.size();
+    if !(size.width() > 0.0 && size.height() > 0.0) {
+        return Err(SvgError::ZeroSize);
+    }
+    let pages = if import.split_artboards {
+        convert::convert_pages(&tree, name, scanned.shapes, alloc)
+    } else {
+        vec![(name.to_string(), convert::convert_tree(&tree, name, scanned.shapes, alloc))]
+    };
+    Ok(pages.into_iter().map(|(name, nodes)| SvgPage { name, nodes }).collect())
+}
+
 /// Imports `svg` as a Frame named `"svg"` under `parent`, top-left at `at`
 /// (in the parent's coordinates). Returns the new root.
 pub fn import_svg(svg: &str, doc: &mut Document, parent: NodeId, at: Vec2) -> Result<NodeId, SvgError> {
@@ -143,14 +174,21 @@ pub fn import_svg_named_with(svg: &str, name: &str, doc: &mut Document, parent: 
     if let Some(root) = out.nodes.first_mut() {
         root.transform = Affine::translate(at.x, at.y);
     }
+    let root_id = insert_nodes(doc, parent, out)?.expect("converter always emits a root");
+    Ok(root_id)
+}
+
+/// Inserts a converted SVG subtree under `parent` and merges its images into
+/// the document. Returns the root id, or `None` when the conversion is empty.
+pub fn insert_nodes(doc: &mut Document, parent: NodeId, mut out: SvgNodes) -> Result<Option<NodeId>, desigma_doc::DocError> {
     doc.images.append(&mut out.images);
     let mut nodes = out.nodes.into_iter();
-    let root = nodes.next().expect("converter always emits a root");
-    let root_id = doc.insert(parent, root)?;
+    let Some(root) = nodes.next() else { return Ok(None) };
+    let id = doc.insert(parent, root)?;
     for n in nodes {
         doc.nodes.insert(n.id, n);
     }
-    Ok(root_id)
+    Ok(Some(id))
 }
 
 /// usvg options shared by every import: bundled font only; `data:` images, plus images

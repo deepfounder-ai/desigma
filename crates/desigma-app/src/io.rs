@@ -11,11 +11,21 @@ pub fn load_path(path: &Path) -> Result<Document, String> {
     load_path_noted(path).map(|(doc, _)| doc)
 }
 
+/// [`load_path`], with SVG artboards optionally split into pages.
+pub fn load_path_with(path: &Path, split_artboards: bool) -> Result<Document, String> {
+    load_path_noted_with(path, split_artboards).map(|(doc, _)| doc)
+}
+
 /// [`load_path`], plus notes on what an import could not carry over (empty for every format
 /// but `.pen`).
 pub fn load_path_noted(path: &Path) -> Result<(Document, Vec<String>), String> {
+    load_path_noted_with(path, false)
+}
+
+/// [`load_path_noted`], with SVG artboards optionally split into pages.
+pub fn load_path_noted_with(path: &Path, split_artboards: bool) -> Result<(Document, Vec<String>), String> {
     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    guard(&file, || load_unguarded(path))
+    guard(&file, || load_unguarded(path, split_artboards))
 }
 
 /// Runs an import so that a bug in an importer reports an error instead of closing the app.
@@ -30,7 +40,7 @@ fn guard<T>(file: &str, load: impl FnOnce() -> Result<T, String>) -> Result<T, S
     })
 }
 
-fn load_unguarded(path: &Path) -> Result<(Document, Vec<String>), String> {
+fn load_unguarded(path: &Path, split_artboards: bool) -> Result<(Document, Vec<String>), String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let mut notes = Vec::new();
     let mut doc = match ext.as_str() {
@@ -55,10 +65,18 @@ fn load_unguarded(path: &Path) -> Result<(Document, Vec<String>), String> {
         "svg" => {
             let text = std::fs::read_to_string(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
             let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("svg");
+            let opts = desigma_svg::ImportOptions { base_dir: path.parent().map(Path::to_path_buf), split_artboards };
             let mut doc = Document::new(name);
-            let page = doc.add_page("Page 1");
-            let opts = desigma_svg::ImportOptions { base_dir: path.parent().map(Path::to_path_buf) };
-            desigma_svg::import_svg_named_with(&text, name, &mut doc, page, Vec2::ZERO, &opts).map_err(|e| format!("Cannot import SVG: {e}"))?;
+            if split_artboards {
+                let pages = desigma_svg::svg_to_pages_with(&text, name, &mut || doc.alloc_id(), &opts).map_err(|e| format!("Cannot import SVG: {e}"))?;
+                for page in pages {
+                    let page_id = doc.add_page(page.name);
+                    let _ = desigma_svg::insert_nodes(&mut doc, page_id, page.nodes).map_err(|e| e.to_string())?;
+                }
+            } else {
+                let page = doc.add_page("Page 1");
+                desigma_svg::import_svg_named_with(&text, name, &mut doc, page, Vec2::ZERO, &opts).map_err(|e| format!("Cannot import SVG: {e}"))?;
+            }
             doc
         }
         _ => {
@@ -248,6 +266,28 @@ mod tests {
         assert!(err.starts_with("Cannot open broken.fig: desigma hit an internal error (index out of bounds)"));
         assert!(err.contains("crash.log"));
         assert_eq!(guard("ok.fig", || Ok::<_, String>(3)), Ok(3));
+    }
+
+    #[test]
+    fn svg_artboards_split_into_pages() {
+        let dir = std::env::temp_dir().join(format!("desigma-io-split-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("boards.svg");
+        std::fs::write(
+            &path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
+              <g id="One"><rect width="200" height="200" fill="#eee"/></g>
+              <g id="Two"><rect x="200" width="200" height="200" fill="#ddd"/></g>
+            </svg>"##,
+        )
+        .unwrap();
+        let doc = load_path_with(&path, true).unwrap();
+        assert_eq!(doc.pages.len(), 2);
+        let names: Vec<_> = doc.pages.iter().map(|p| doc.get(*p).unwrap().name.as_str()).collect();
+        assert_eq!(names, ["One", "Two"]);
+        assert_eq!(load_path(&path).unwrap().pages.len(), 1, "the default stays one page");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

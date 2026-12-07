@@ -44,6 +44,8 @@ struct OpenArgs {
     path: String,
     #[serde(default)]
     discard_changes: bool,
+    #[serde(default)]
+    split_artboards: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -311,7 +313,7 @@ impl Session {
                 if fs::metadata(&path).map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 {
                     return Err("Input file exceeds the 64 MiB import limit".into());
                 }
-                let doc = desigma_library::load_external(&path).map_err(|e| format!("Cannot import design: {e}"))?;
+                let doc = desigma_library::load_external_with(&path, a.split_artboards).map_err(|e| format!("Cannot import design: {e}"))?;
                 crate::engine::validate_document(&doc)?;
                 self.engine = Engine::default();
                 self.engine.doc = doc;
@@ -415,7 +417,7 @@ impl DesigmaServer {
 pub fn tools() -> Vec<Tool> {
     let mut raw = crate::engine::tools();
     for (name, description, properties, required) in [
-        ("desigma_open_file", "Open a .desigma, .fig, .pen (Pencil), SVG or Figma REST JSON file inside the workspace: in the editor when its agent bridge is on, otherwise into the isolated file session. Refuses while the session (or the editor) has unsaved edits; ask the user to save, or pass discard_changes=true to throw them away. Call desigma_list_files for the path.", json!({"path":{"type":"string"},"discard_changes":{"type":"boolean","default":false}}), vec!["path"]),
+        ("desigma_open_file", "Open a .desigma, .fig, .pen (Pencil), SVG or Figma REST JSON file inside the workspace: in the editor when its agent bridge is on, otherwise into the isolated file session. Refuses while the session (or the editor) has unsaved edits; ask the user to save, or pass discard_changes=true to throw them away. For an SVG, split_artboards=true turns each top-level <g> into its own page. Call desigma_list_files for the path.", json!({"path":{"type":"string"},"discard_changes":{"type":"boolean","default":false},"split_artboards":{"type":"boolean","default":false,"description":"SVG only: one page per top-level <g> artboard instead of one page holding every group. Groups usvg folds (no id, transform or opacity) may land on the fallback page."}}), vec!["path"]),
         ("desigma_save_file", "Save the document as a .desigma file inside the workspace (in the editor: a copy; its own file path is unchanged). By default the file must not exist yet; pass overwrite=true to replace an existing .desigma file atomically, e.g. the `path` desigma_get_document reports. Parent directory must exist.", json!({"path":{"type":"string"},"overwrite":{"type":"boolean","default":false}}), vec!["path"]),
         ("desigma_delete_page", "Delete a page and everything on it. Refuses to delete the last remaining page.", json!({"node_id":{"type":"integer","minimum":1}}), vec!["node_id"]),
         ("desigma_new_document", "Start a blank document with one page. Refuses while the session (or the editor) has unsaved edits; ask the user to save, or pass discard_changes=true to throw them away.", json!({"name":{"type":"string","minLength":1,"maxLength":1024},"discard_changes":{"type":"boolean","default":false}}), vec!["name"]),
