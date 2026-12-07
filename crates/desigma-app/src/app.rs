@@ -208,10 +208,18 @@ pub struct App {
     pub pending_close: bool,
     /// Confirmed close (Discard or Save succeeded): allow the next `close_requested` through.
     pub force_close: bool,
+    /// Action to continue with once an in-flight Save As dialog finishes saving.
+    pub after_save: Option<crate::unsaved::AfterSave>,
+    /// Monotonically incremented whenever `replace_document` swaps the active document.
+    pub doc_generation: u64,
     /// AI images: the OpenRouter settings, the open dialog and running requests (see `aiimg`).
     pub ai: crate::aiimg::AiState,
     /// Watching the open file for changes made by other programs (see `extwatch.rs`).
     pub ext_watch: Option<crate::extwatch::Watch>,
+    /// Parent window and display handles for anchoring native file dialogs.
+    pub window_parent: Option<crate::file_dialog::WindowParent>,
+    /// Active background native file dialog awaiting user selection.
+    pub file_dialog: Option<crate::file_dialog::PendingFileDialog>,
 }
 
 impl App {
@@ -270,8 +278,12 @@ impl App {
             pending_open: None,
             pending_close: false,
             force_close: false,
+            after_save: None,
+            doc_generation: 0,
             ai: Default::default(),
             ext_watch: None,
+            window_parent: None,
+            file_dialog: None,
         }
     }
 

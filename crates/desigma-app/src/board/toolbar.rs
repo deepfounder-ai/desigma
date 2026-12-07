@@ -246,7 +246,7 @@ fn popup(app: &mut App, ui: &mut Ui) {
         }
     });
     let layer = area.response.layer_id;
-    let (pressed, ptr, esc) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos(), i.key_pressed(egui::Key::Escape)));
+    let (pressed, ptr, esc) = crate::widgets::popover_dismiss_input(&ctx);
     let other_popup = |p: Pos2| ctx.layer_id_at(p).is_some_and(|l| l.order == egui::Order::Foreground && l != layer);
     let outside = pressed && ptr.is_some_and(|p| !rect.contains(p) && !anchor.contains(p) && !other_popup(p));
     match picked {

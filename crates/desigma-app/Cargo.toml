@@ -36,6 +36,8 @@ desigma-collab.workspace = true
 desigma-net.workspace = true
 arboard = "3"
 eframe = "0.35.0"
+pollster = "0.4"
+raw-window-handle = "0.6"
 rfd = "0.17.2"
 image = { workspace = true, features = ["jpeg", "webp"] }
 cosmic-text = "0.19.0"

@@ -566,77 +566,79 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let px = scale * ctx.pixels_per_point();
 
     // ---- input
-    let over_widget = widgets::pointer_over_popup(&ctx);
-    let (pos, pressed, down, wheel, events) =
-        ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.smooth_scroll_delta, i.events.clone()));
-    let in_area = pos.filter(|q| area.contains(*q) && !over_widget && !(st.show_vars && st.vars_rect.contains(*q)));
-    let target = in_area.and_then(|q| target_at(&st, q, now));
-    st.player.pointer_move(target);
-    if let Some(q) = in_area {
-        if pressed {
-            st.drag = Some(Drag { start: q, last: q, target, moved: false, scrolling: false });
-            st.player.pointer_down(target);
-        }
-    }
-    if let Some(mut d) = st.drag.take() {
-        let q = pos.unwrap_or(d.last);
-        if down {
-            if !d.moved && (q - d.start).length() > 4.0 {
-                d.moved = true;
-                d.scrolling = !st.player.drag(d.target);
-            }
-            if d.moved {
-                let delta = (d.last - q) / scale;
-                if d.scrolling {
-                    let frame = d.target.and_then(|t| st.player.top_frame_of(t)).unwrap_or(st.player.current);
-                    st.player.scroll_by(frame, Vec2::new(delta.x, delta.y));
-                } else {
-                    // On drag: a dragged overlay follows the pointer, Scroll to follows it too
-                    st.player.drag_by(Vec2::new(delta.x, delta.y));
-                }
-            }
-            d.last = q;
-            st.drag = Some(d);
-        } else {
-            let t = in_area.and_then(|q| target_at(&st, q, now));
-            st.player.pointer_up(t.or(if d.moved { None } else { d.target }), d.moved);
-        }
-    }
-    if wheel != EV::ZERO {
+    if ui.is_enabled() {
+        let over_widget = widgets::pointer_over_popup(&ctx);
+        let (pos, pressed, down, wheel, events) =
+            ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.smooth_scroll_delta, i.events.clone()));
+        let in_area = pos.filter(|q| area.contains(*q) && !over_widget && !(st.show_vars && st.vars_rect.contains(*q)));
+        let target = in_area.and_then(|q| target_at(&st, q, now));
+        st.player.pointer_move(target);
         if let Some(q) = in_area {
-            let t = target_at(&st, q, now);
-            let frame = t.and_then(|t| st.player.top_frame_of(t)).unwrap_or(st.player.current);
-            st.player.scroll_by(frame, Vec2::new(-wheel.x / scale, -wheel.y / scale));
+            if pressed {
+                st.drag = Some(Drag { start: q, last: q, target, moved: false, scrolling: false });
+                st.player.pointer_down(target);
+            }
         }
-    }
-    for ev in events {
-        if let Event::Key { key, pressed: true, modifiers, repeat: false, .. } = ev {
-            if key == egui::Key::Escape {
-                if st.pending_url.is_some() {
-                    st.pending_url = None;
-                } else if st.fullscreen {
-                    st.set_fullscreen(&ctx, false);
-                } else {
-                    st.close = true;
+        if let Some(mut d) = st.drag.take() {
+            let q = pos.unwrap_or(d.last);
+            if down {
+                if !d.moved && (q - d.start).length() > 4.0 {
+                    d.moved = true;
+                    d.scrolling = !st.player.drag(d.target);
                 }
-            } else if st.pending_url.is_none() {
-                if is_deck && slide_key(key, modifiers).is_some() {
-                    continue;
+                if d.moved {
+                    let delta = (d.last - q) / scale;
+                    if d.scrolling {
+                        let frame = d.target.and_then(|t| st.player.top_frame_of(t)).unwrap_or(st.player.current);
+                        st.player.scroll_by(frame, Vec2::new(delta.x, delta.y));
+                    } else {
+                        // On drag: a dragged overlay follows the pointer, Scroll to follows it too
+                        st.player.drag_by(Vec2::new(delta.x, delta.y));
+                    }
                 }
-                match gamepad_button_for_key(key, modifiers) {
-                    Some(button) => st.player.gamepad(GamepadDevice::Generic, button),
-                    None => st.player.key(&key_name(key, modifiers)),
+                d.last = q;
+                st.drag = Some(d);
+            } else {
+                let t = in_area.and_then(|q| target_at(&st, q, now));
+                st.player.pointer_up(t.or(if d.moved { None } else { d.target }), d.moved);
+            }
+        }
+        if wheel != EV::ZERO {
+            if let Some(q) = in_area {
+                let t = target_at(&st, q, now);
+                let frame = t.and_then(|t| st.player.top_frame_of(t)).unwrap_or(st.player.current);
+                st.player.scroll_by(frame, Vec2::new(-wheel.x / scale, -wheel.y / scale));
+            }
+        }
+        for ev in events {
+            if let Event::Key { key, pressed: true, modifiers, repeat: false, .. } = ev {
+                if key == egui::Key::Escape {
+                    if st.pending_url.is_some() {
+                        st.pending_url = None;
+                    } else if st.fullscreen {
+                        st.set_fullscreen(&ctx, false);
+                    } else {
+                        st.close = true;
+                    }
+                } else if st.pending_url.is_none() {
+                    if is_deck && slide_key(key, modifiers).is_some() {
+                        continue;
+                    }
+                    match gamepad_button_for_key(key, modifiers) {
+                        Some(button) => st.player.gamepad(GamepadDevice::Generic, button),
+                        None => st.player.key(&key_name(key, modifiers)),
+                    }
                 }
             }
         }
-    }
-    // Hand cursor over anything that reacts.
-    if target.is_some_and(|t| st.player.is_interactive(t)) {
-        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    for e in std::mem::take(&mut st.player.effects) {
-        let Effect::OpenUrl { url, new_tab } = e;
-        st.pending_url = Some((url, new_tab));
+        // Hand cursor over anything that reacts.
+        if target.is_some_and(|t| st.player.is_interactive(t)) {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        for e in std::mem::take(&mut st.player.effects) {
+            let Effect::OpenUrl { url, new_tab } = e;
+            st.pending_url = Some((url, new_tab));
+        }
     }
 
     // ---- paint

@@ -11,6 +11,14 @@ use crate::instance::Open;
 use crate::{theme, widgets};
 use egui::{Align2, Color32, Context, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Vec2};
 
+/// What to do after the user confirms saving (or discarding) unsaved work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterSave {
+    Close,
+    Open(Open),
+    Restart,
+}
+
 impl App {
     /// Edits since the document was opened or last saved to a file (library files autosave).
     pub fn edits_unsaved(&self) -> bool {
@@ -44,11 +52,15 @@ impl App {
         }
     }
 
-    /// What a confirmed question leads to: the pending open, or else the restart.
-    fn proceed(&mut self, open: Option<Open>) {
-        match open {
-            Some(open) => self.perform_open(open),
-            None => self.confirm_restart(),
+    /// Executes the action deferred while waiting for "Discard unsaved changes?" or Save As.
+    pub fn perform_after_save(&mut self, after: AfterSave, ctx: &Context) {
+        match after {
+            AfterSave::Close => {
+                self.force_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            AfterSave::Open(open) => self.perform_open(open),
+            AfterSave::Restart => self.confirm_restart(),
         }
     }
 }
@@ -113,32 +125,41 @@ pub fn dialog(app: &mut App, ctx: &Context) {
             app.pending_close = false;
         }
         Some(Answer::Discard) => {
-            let closing = app.pending_close && open.is_none() && !app.updater.pending_restart;
+            let after = pending_after_save(open, app.updater.pending_restart, app.pending_close);
             app.pending_open = None;
             app.updater.pending_restart = false;
             app.pending_close = false;
-            if closing {
-                app.force_close = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else {
-                app.proceed(open);
+            app.after_save = None;
+            if let Some(after) = after {
+                app.perform_after_save(after, ctx);
             }
         }
         Some(Answer::Save) => {
-            let closing = app.pending_close && open.is_none() && !app.updater.pending_restart;
+            let after = pending_after_save(open, app.updater.pending_restart, app.pending_close);
             app.pending_open = None;
             app.updater.pending_restart = false;
             app.pending_close = false;
             app.save(false);
             // a cancelled Save as… (or a failed save) keeps the work and the document
             if !app.edits_unsaved() {
-                if closing {
-                    app.force_close = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                } else {
-                    app.proceed(open);
+                if let Some(after) = after {
+                    app.perform_after_save(after, ctx);
                 }
+            } else if app.file_dialog.is_some() {
+                app.after_save = after;
             }
         }
+    }
+}
+
+fn pending_after_save(open: Option<Open>, pending_restart: bool, pending_close: bool) -> Option<AfterSave> {
+    if let Some(open) = open {
+        Some(AfterSave::Open(open))
+    } else if pending_restart {
+        Some(AfterSave::Restart)
+    } else if pending_close {
+        Some(AfterSave::Close)
+    } else {
+        None
     }
 }

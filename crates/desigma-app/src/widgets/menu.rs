@@ -208,18 +208,24 @@ pub fn popup_tree(ctx: &egui::Context, id: Id, pos: Pos2, min_w: f32, items: &[M
     let screen = ctx.content_rect();
     let mut result = TreeResult::Open;
 
+    let modal = super::modal_active(ctx);
+
     // ---- keyboard
-    let (down, up, right, left, enter, esc) = ctx.input_mut(|i| {
-        let n = Modifiers::NONE;
-        (
-            i.consume_key(n, Key::ArrowDown),
-            i.consume_key(n, Key::ArrowUp),
-            i.consume_key(n, Key::ArrowRight),
-            i.consume_key(n, Key::ArrowLeft),
-            i.consume_key(n, Key::Enter) || i.consume_key(n, Key::Space),
-            i.consume_key(n, Key::Escape),
-        )
-    });
+    let (down, up, right, left, enter, esc) = if modal {
+        (false, false, false, false, false, false)
+    } else {
+        ctx.input_mut(|i| {
+            let n = Modifiers::NONE;
+            (
+                i.consume_key(n, Key::ArrowDown),
+                i.consume_key(n, Key::ArrowUp),
+                i.consume_key(n, Key::ArrowRight),
+                i.consume_key(n, Key::ArrowLeft),
+                i.consume_key(n, Key::Enter) || i.consume_key(n, Key::Space),
+                i.consume_key(n, Key::Escape),
+            )
+        })
+    };
     {
         let lv = levels(items, &mut st);
         let d = st.hl.len() - 1;
@@ -287,8 +293,8 @@ pub fn popup_tree(ctx: &egui::Context, id: Id, pos: Pos2, min_w: f32, items: &[M
     }
 
     // ---- paint + interaction
-    let ptr = ctx.input(|i| i.pointer.hover_pos());
-    let moved = ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_pressed());
+    let ptr = if modal { None } else { ctx.input(|i| i.pointer.hover_pos()) };
+    let moved = !modal && ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_pressed());
     let font = theme::font_menu();
     let mut hover_hit: Option<(usize, usize)> = None;
     let mut clicked: Option<(usize, usize)> = None;
@@ -298,6 +304,9 @@ pub fn popup_tree(ctx: &egui::Context, id: Id, pos: Pos2, min_w: f32, items: &[M
         let rect = rects[k];
         let lay = &lays[k];
         Area::new(id.with(("lvl", k))).order(Order::Foreground).fixed_pos(rect.min).interactable(true).show(ctx, |ui| {
+            if modal {
+                ui.disable();
+            }
             ui.allocate_exact_size(rect.size(), Sense::hover());
             let p = ui.painter().clone();
             menu_panel(&p, rect, theme::MENU_RADIUS);
@@ -393,9 +402,9 @@ pub fn popup_tree(ctx: &egui::Context, id: Id, pos: Pos2, min_w: f32, items: &[M
 
     // ---- outside press closes
     if result == TreeResult::Open {
-        let pressed = ctx.input(|i| i.pointer.any_pressed());
+        let (pressed, ptr, _) = super::popover_dismiss_input(ctx);
         if pressed {
-            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+            if let Some(p) = ptr {
                 if !rects.iter().any(|r| r.contains(p)) && !anchor.is_some_and(|a| a.contains(p)) {
                     result = TreeResult::Closed;
                 }

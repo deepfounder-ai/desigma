@@ -589,6 +589,7 @@ fn add_default_clip(app: &mut App, sel: &[NodeId]) {
 /// Returns true when a press landed outside `rect` (and outside `anchor` and other popups).
 pub(super) fn float(ctx: &egui::Context, id: Id, rect: Rect, anchor: Option<Rect>, body: impl FnOnce(&mut Ui)) -> bool {
     let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
+        widgets::disable_if_modal(ui);
         ui.allocate_rect(rect, Sense::hover());
         {
             let p = ui.painter();
@@ -599,7 +600,7 @@ pub(super) fn float(ctx: &egui::Context, id: Id, rect: Rect, anchor: Option<Rect
         body(ui);
     });
     let layer = area.response.layer_id;
-    let (pressed, ptr) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos()));
+    let (pressed, ptr, _) = widgets::popover_dismiss_input(ctx);
     let other_popup = |p: Pos2| ctx.layer_id_at(p).is_some_and(|l| l.order == egui::Order::Foreground && l != layer);
     pressed && ptr.is_some_and(|p| !rect.contains(p) && !anchor.is_some_and(|a| a.contains(p)) && !other_popup(p))
 }

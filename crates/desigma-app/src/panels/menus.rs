@@ -736,10 +736,15 @@ fn palette(app: &mut App, ctx: &Context) {
     let q = app.ui.palette_query.to_lowercase();
     let list: Vec<usize> = (0..cmds.len()).filter(|i| matches_query(&cmds[*i].label, &q)).collect();
     let n = list.len();
-    let (down, up, enter, esc) = ctx.input_mut(|i| {
-        let m = Modifiers::NONE;
-        (i.consume_key(m, Key::ArrowDown), i.consume_key(m, Key::ArrowUp), i.consume_key(m, Key::Enter), i.consume_key(m, Key::Escape))
-    });
+    let modal = app.file_dialog.is_some() || widgets::modal_active(ctx);
+    let (down, up, enter, esc) = if modal {
+        (false, false, false, false)
+    } else {
+        ctx.input_mut(|i| {
+            let m = Modifiers::NONE;
+            (i.consume_key(m, Key::ArrowDown), i.consume_key(m, Key::ArrowUp), i.consume_key(m, Key::Enter), i.consume_key(m, Key::Escape))
+        })
+    };
     if n > 0 {
         if down {
             app.ui.palette_sel = (app.ui.palette_sel + 1) % n;
@@ -759,9 +764,12 @@ fn palette(app: &mut App, ctx: &Context) {
     let font = theme::font_body();
     let mut pick: Option<usize> = None;
     let mut hover: Option<usize> = None;
-    let moved = ctx.input(|i| i.pointer.delta() != Vec2::ZERO);
-    let ptr = ctx.input(|i| i.pointer.hover_pos());
+    let moved = !modal && ctx.input(|i| i.pointer.delta() != Vec2::ZERO);
+    let ptr = if modal { None } else { ctx.input(|i| i.pointer.hover_pos()) };
     egui::Area::new(Id::new("palette")).order(egui::Order::Foreground).fixed_pos(rect.min).interactable(true).show(ctx, |ui| {
+        if modal {
+            ui.disable();
+        }
         ui.allocate_exact_size(rect.size(), Sense::hover());
         let p = ui.painter().clone();
         menu_panel(&p, rect, theme::MENU_RADIUS);
@@ -845,7 +853,8 @@ fn palette(app: &mut App, ctx: &Context) {
             pick = Some(list[app.ui.palette_sel]);
         }
     }
-    let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)));
+    let (pressed, ptr, _) = if modal { (false, None, false) } else { widgets::popover_dismiss_input(ctx) };
+    let outside = pressed && ptr.is_some_and(|p| !rect.contains(p));
     if esc || outside {
         app.ui.menu = None;
         return;

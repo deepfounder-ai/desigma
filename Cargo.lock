@@ -1467,6 +1467,8 @@ dependencies = [
  "objc2-foundation 0.2.2",
  "open",
  "openh264",
+ "pollster",
+ "raw-window-handle",
  "resvg",
  "rfd",
  "roxmltree",

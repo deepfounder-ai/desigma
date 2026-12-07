@@ -125,6 +125,11 @@ impl UpdaterState {
             }
         }
     }
+
+    #[cfg(test)]
+    pub fn restart_scheduled(&self) -> bool {
+        self.restart
+    }
 }
 
 impl App {

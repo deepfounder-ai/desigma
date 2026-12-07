@@ -21,6 +21,7 @@ pub fn show(ctx: &egui::Context, id: Id, anchor: Rect, region: Rect, w: f32, h: 
     let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
     let mut close = false;
     let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
+        super::disable_if_modal(ui);
         ui.allocate_rect(rect, Sense::hover());
         {
             let p = ui.painter();
@@ -40,7 +41,7 @@ pub fn show(ctx: &egui::Context, id: Id, anchor: Rect, region: Rect, w: f32, h: 
         body(ui, content);
     });
     let layer = area.response.layer_id;
-    let (pressed, ptr, esc) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos(), i.key_pressed(egui::Key::Escape)));
+    let (pressed, ptr, esc) = super::popover_dismiss_input(ctx);
     let other_popup = |p: Pos2| ctx.layer_id_at(p).is_some_and(|l| l.order == egui::Order::Foreground && l != layer);
     let outside = pressed && ptr.is_some_and(|p| !rect.contains(p) && !anchor.contains(p) && !other_popup(p));
     close || outside || esc

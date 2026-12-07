@@ -377,6 +377,7 @@ fn family_picker(ui: &mut Ui, rect: Rect, label: &str) -> Option<String> {
     let pos = Pos2::new(rect.left() - 4.0, rect.bottom() + 2.0);
     let w = rect.width() + 8.0;
     let area = egui::Area::new(id.with("popup")).order(egui::Order::Foreground).fixed_pos(pos).show(&ctx, |ui| {
+        widgets::disable_if_modal(ui);
         let panel = Rect::from_min_size(pos, Vec2::new(w, 296.0));
         ui.allocate_exact_size(panel.size(), Sense::hover());
         widgets::menu_panel(ui.painter(), panel, theme::MENU_RADIUS);
@@ -406,7 +407,7 @@ fn family_picker(ui: &mut Ui, rect: Rect, label: &str) -> Option<String> {
         let row_h = theme::MENU_ITEM_HEIGHT;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
         child.set_clip_rect(body);
-        if resp.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+        if !widgets::modal_active(&ctx) && resp.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
             if let Some(f) = list.first() {
                 picked = Some((*f).clone());
             }
@@ -438,7 +439,7 @@ fn family_picker(ui: &mut Ui, rect: Rect, label: &str) -> Option<String> {
         }
         panel
     });
-    let (pressed, ptr, esc) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.interact_pos(), i.key_pressed(egui::Key::Escape)));
+    let (pressed, ptr, esc) = widgets::popover_dismiss_input(&ctx);
     if esc || (pressed && ptr.is_some_and(|p| !area.response.rect.contains(p) && !rect.contains(p))) || picked.is_some() {
         close = true;
     }
