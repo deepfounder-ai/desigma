@@ -117,6 +117,7 @@ fn push_run(out: &mut String, text: &str, rtl: bool) {
     if rtl {
         for (script, piece) in pieces.into_iter().rev() {
             if script {
+                separate(out);
                 out.push_str(piece);
             } else {
                 push_mirrored(out, piece);
@@ -125,11 +126,26 @@ fn push_run(out: &mut String, text: &str, rtl: bool) {
     } else {
         for (script, piece) in pieces {
             if script {
+                separate(out);
                 piece.graphemes(true).rev().for_each(|g| out.push_str(g));
             } else {
                 out.push_str(piece);
             }
         }
+    }
+}
+
+/// Zero-width space: Inter has it, so egui shapes it on its own and it splits the run around it.
+const ZWSP: char = '\u{200B}';
+
+/// Called before a stretch of right-to-left script is appended. Where it would touch the stretch
+/// before it (an Arabic word and the Arabic-Indic digits written against it sit at different
+/// levels, so they come out as two stretches), both would come from the same fallback font with
+/// nothing between them, and harfrust would shape and reverse them as one run. A zero-width space
+/// keeps them in two runs.
+fn separate(out: &mut String) {
+    if out.chars().next_back().is_some_and(rtl_script) {
+        out.push(ZWSP);
     }
 }
 
@@ -157,6 +173,88 @@ fn push_mirrored(out: &mut String, g: &str) {
     match mirrored {
         Some(c) => out.push(c),
         None => out.push_str(g),
+    }
+}
+
+/// Noto Sans Hebrew and Noto Sans Arabic, cut down (see `fixtures/README.md`): tests load no system
+/// fonts, so these stand in for the right-to-left fallback.
+#[cfg(test)]
+pub(crate) const TEST_FONTS: [(&str, &[u8]); 2] =
+    [("test-hebrew", include_bytes!("fixtures/NotoSansHebrew-subset.ttf")), ("test-arabic", include_bytes!("fixtures/NotoSansArabic-subset.ttf"))];
+
+/// Adds [`TEST_FONTS`] the way the app adds its system fallbacks. Takes effect at the next frame.
+#[cfg(test)]
+pub(crate) fn add_test_rtl_fonts(ctx: &egui::Context) {
+    for (name, bytes) in TEST_FONTS {
+        crate::theme::add_ui_fallback(ctx, name, bytes.to_vec());
+    }
+}
+
+/// Lays `s` out through egui with Inter and the test fonts, as the UI paints it.
+#[cfg(test)]
+mod shaping_tests {
+    use super::{add_test_rtl_fonts, display};
+
+    fn ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        add_test_rtl_fonts(&ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        ctx
+    }
+
+    /// The chars of `painted` as egui shapes and places them, from left to right on screen. Zero-width
+    /// glyphs (the separator, and the extra glyphs egui 0.35 adds to a right-to-left run) are left out.
+    fn on_screen(ctx: &egui::Context, painted: &str) -> String {
+        let g = ctx.fonts_mut(|f| f.layout_no_wrap(painted.to_string(), crate::theme::font_body(), egui::Color32::WHITE));
+        let mut glyphs: Vec<(f32, char)> =
+            g.rows.iter().flat_map(|r| r.row.glyphs.iter().filter(|gl| gl.advance_width > 0.0).map(move |gl| (r.pos.x + gl.pos.x, gl.chr))).collect();
+        glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        glyphs.into_iter().map(|(_, c)| c).collect()
+    }
+
+    #[test]
+    fn the_test_fonts_provide_the_glyphs() {
+        let has = |ctx: &egui::Context| ctx.fonts_mut(|f| f.has_glyphs(&crate::theme::font_body(), "שלוםرقم١٢٣"));
+        assert!(has(&ctx()), "shaped with real Hebrew and Arabic glyphs");
+        let bare = egui::Context::default();
+        crate::theme::install_fonts(&bare);
+        let _ = bare.run_ui(egui::RawInput::default(), |_| {});
+        assert!(!has(&bare), "without them Inter has none");
+    }
+
+    #[test]
+    fn harfrust_reverses_each_single_font_run_and_nothing_else() {
+        // The assumption `display` builds on: unreordered, each Hebrew word comes out reversed (right
+        // to left) while the words stay in left-to-right order.
+        let ctx = ctx();
+        assert_eq!(on_screen(&ctx, "שלום עולם"), "םולש םלוע");
+        // Two right-to-left stretches with nothing between them are one run, reversed as a whole.
+        assert_eq!(on_screen(&ctx, "٣٢١رقم"), "مقر١٢٣");
+    }
+
+    #[test]
+    fn labels_read_right_to_left_on_screen() {
+        let ctx = ctx();
+        for (text, screen) in [
+            ("שלום עולם", "םלוע םולש"),
+            ("כפתור (ראשי)", "(ישאר) רותפכ"),
+            ("Header כותרת", "Header תרתוכ"),
+            ("כותרת 12", "12 תרתוכ"),
+            ("رقم ١٢٣", "١٢٣ مقر"),
+            ("رقم١٢٣", "١٢٣مقر"),
+        ] {
+            assert_eq!(on_screen(&ctx, &display(text)), screen, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_separator_takes_no_space() {
+        let ctx = ctx();
+        let width = |s: &str| ctx.fonts_mut(|f| f.layout_no_wrap(s.to_string(), crate::theme::font_body(), egui::Color32::WHITE)).size().x;
+        let joined = width(&display("رقم١٢٣"));
+        let apart = width("رقم") + width("١٢٣");
+        assert!((joined - apart).abs() < 0.5, "{joined} vs {apart}");
     }
 }
 
@@ -234,5 +332,16 @@ mod tests {
     fn arabic_indic_digits_are_pre_reversed_for_the_shaper() {
         // The digits sit at an even level (left to right), but harfrust reverses any Arabic run.
         assert_eq!(display("رقم ١٢٣"), "٣٢١ رقم");
+    }
+
+    #[test]
+    fn digits_written_against_a_word_are_kept_in_their_own_shaper_run() {
+        // Without the zero-width space the shaper would reverse "٣٢١رقم" as one run.
+        assert_eq!(display("رقم١٢٣"), "٣٢١\u{200B}رقم");
+        assert_eq!(display("שלום١٢"), "٢١\u{200B}שלום");
+        // Stretches with anything between them need no separator.
+        for s in ["שלום עולם", "כפתור (ראשי)", "כותרת 12", "Header כותרת", "رقم ١٢٣"] {
+            assert!(!display(s).contains('\u{200B}'), "{s}");
+        }
     }
 }

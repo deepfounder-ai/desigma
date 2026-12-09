@@ -33,6 +33,14 @@ fn painted(s: &Sim, text: &str) -> (f32, f32, f32) {
         .unwrap_or_else(|| panic!("{text:?} was not painted: {:?}", texts(s)))
 }
 
+/// A window with the Hebrew and Arabic test fonts, so text is shaped as in the app.
+fn sim() -> Sim {
+    let mut s = Sim::new();
+    crate::widgets::bidi::add_test_rtl_fonts(&s.ctx);
+    s.frame(vec![]);
+    s
+}
+
 fn start_renaming(s: &mut Sim, name: &str) -> NodeId {
     let id = s.by_name(name);
     s.shell.app.layers.renaming = Some(id);
@@ -44,7 +52,7 @@ fn start_renaming(s: &mut Sim, name: &str) -> NodeId {
 
 #[test]
 fn renaming_a_layer_in_hebrew_paints_it_right_to_left_and_saves_it_in_reading_order() {
-    let mut s = Sim::new();
+    let mut s = sim();
     let card = start_renaming(&mut s, "Card");
     s.type_text("שלום עולם");
     // painted in screen order; the TextEdit's own left-to-right layout is not shown
@@ -56,7 +64,7 @@ fn renaming_a_layer_in_hebrew_paints_it_right_to_left_and_saves_it_in_reading_or
 
 #[test]
 fn arrow_keys_follow_the_screen_in_hebrew_text() {
-    let mut s = Sim::new();
+    let mut s = sim();
     start_renaming(&mut s, "Card");
     s.type_text("שלום עולם");
     s.key(Key::Home);
@@ -70,7 +78,7 @@ fn arrow_keys_follow_the_screen_in_hebrew_text() {
 
 #[test]
 fn clicking_hebrew_text_puts_the_caret_where_it_was_clicked() {
-    let mut s = Sim::new();
+    let mut s = sim();
     start_renaming(&mut s, "Card");
     s.type_text("שלום עולם");
     let (left, right, y) = painted(&s, "עולם שלום");
@@ -84,7 +92,7 @@ fn clicking_hebrew_text_puts_the_caret_where_it_was_clicked() {
 
 #[test]
 fn latin_text_is_edited_by_egui_as_before() {
-    let mut s = Sim::new();
+    let mut s = sim();
     let card = start_renaming(&mut s, "Card");
     s.type_text("Hero");
     assert!(!texts(&s).iter().any(|t| t == "oreH"));
@@ -97,7 +105,7 @@ fn latin_text_is_edited_by_egui_as_before() {
 
 #[test]
 fn a_toast_with_hebrew_reads_right_to_left() {
-    let mut s = Sim::new();
+    let mut s = sim();
     s.shell.app.show_toast("Opened מדריך סגנון", false);
     s.frame(vec![]);
     painted(&s, "Opened סגנון מדריך");

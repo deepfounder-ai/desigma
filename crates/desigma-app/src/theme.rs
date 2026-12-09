@@ -622,20 +622,27 @@ const CJK_FONTS: &[&str] = &[
 ];
 const KOREAN_FONTS: &[&str] =
     &["/System/Library/Fonts/AppleSDGothicNeo.ttc", "C:\\Windows\\Fonts\\malgun.ttf", "/usr/share/fonts/truetype/nanum/NanumGothic.ttf"];
-/// System fonts with Hebrew and Arabic (first found wins), for the same labels. Appended after the
-/// CJK fonts, so text those already drew keeps its font. Word order is fixed by `widgets::bidi`.
+/// System fonts with Hebrew or Arabic, for the same labels. They are tried in order and kept by what
+/// they cover (see [`pick_rtl_fonts`]), since some have one script only: Arial Hebrew and Noto Sans
+/// Hebrew have no Arabic. Appended after the CJK fonts, so text those already drew keeps its font.
+/// Word order is fixed by `widgets::bidi`.
 const RTL_FONTS: &[&str] = &[
-    // Windows
+    // Windows: both scripts
     "C:\\Windows\\Fonts\\segoeui.ttf",
     "C:\\Windows\\Fonts\\arial.ttf",
-    // macOS
+    // macOS: Arial Hebrew, then Geeza Pro or SF Arabic for Arabic
     "/System/Library/Fonts/ArialHB.ttc",
+    "/System/Library/Fonts/GeezaPro.ttc",
+    "/System/Library/Fonts/SFArabic.ttf",
     "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-    // Linux (fonts-dejavu-core, fonts-noto)
+    // Linux: DejaVu Sans (fonts-dejavu-core) has both, Noto (fonts-noto) one font per script
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/TTF/DejaVuSans.ttf",
     "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
 ];
 
 fn install_cjk_fallback(ctx: &egui::Context) {
@@ -648,27 +655,62 @@ fn install_cjk_fallback(ctx: &egui::Context) {
         let cjk = first_readable(CJK_FONTS);
         // Noto Sans CJK already covers Hangul.
         let korean = if cjk.as_ref().is_some_and(|(p, _)| p.contains("NotoSansCJK")) { None } else { first_readable(KOREAN_FONTS) };
-        let rtl = first_readable(RTL_FONTS);
-        let mut added = false;
-        for (name, found) in [("ui-cjk", cjk), ("ui-korean", korean), ("ui-rtl", rtl)] {
-            let Some((_, bytes)) = found else { continue };
-            let families = [
-                FontFamily::Proportional,
-                FontFamily::Monospace,
-                FontFamily::Name(FAMILY_STRONG.into()),
-                FontFamily::Name(FAMILY_MEDIUM.into()),
-                FontFamily::Name(FAMILY_SEMIBOLD.into()),
-            ]
-            .into_iter()
-            .map(|family| egui::epaint::text::InsertFontFamily { family, priority: egui::epaint::text::FontPriority::Lowest })
-            .collect();
-            ctx.add_font(egui::epaint::text::FontInsert::new(name, egui::FontData::from_owned(bytes), families));
-            added = true;
+        let mut fonts: Vec<(String, Vec<u8>)> =
+            [("ui-cjk", cjk), ("ui-korean", korean)].into_iter().filter_map(|(name, found)| found.map(|(_, bytes)| (name.to_string(), bytes))).collect();
+        // Read lazily: the search stops once Hebrew and Arabic are both covered.
+        let candidates = RTL_FONTS.iter().filter_map(|p| std::fs::read(p).ok().map(|b| (p.to_string(), b)));
+        fonts.extend(pick_rtl_fonts(candidates).into_iter().enumerate().map(|(i, (_, bytes))| (format!("ui-rtl-{i}"), bytes)));
+        let added = !fonts.is_empty();
+        for (name, bytes) in fonts {
+            add_ui_fallback(&ctx, &name, bytes);
         }
         if added {
             ctx.request_repaint();
         }
     });
+}
+
+/// Appends the font `bytes` as the last fallback of every UI family.
+pub(crate) fn add_ui_fallback(ctx: &egui::Context, name: &str, bytes: Vec<u8>) {
+    let families = [
+        FontFamily::Proportional,
+        FontFamily::Monospace,
+        FontFamily::Name(FAMILY_STRONG.into()),
+        FontFamily::Name(FAMILY_MEDIUM.into()),
+        FontFamily::Name(FAMILY_SEMIBOLD.into()),
+    ]
+    .into_iter()
+    .map(|family| egui::epaint::text::InsertFontFamily { family, priority: egui::epaint::text::FontPriority::Lowest })
+    .collect();
+    ctx.add_font(egui::epaint::text::FontInsert::new(name, egui::FontData::from_owned(bytes), families));
+}
+
+/// A letter of each script the right-to-left fallback has to cover: alef in Hebrew and in Arabic.
+const RTL_PROBES: [char; 2] = ['\u{05D0}', '\u{0627}'];
+
+/// The fonts to load from `candidates` (path and bytes, in order of preference): each one that
+/// covers a script none picked before it covers. One font when the first covers both (Segoe UI,
+/// DejaVu Sans), two when it has one script only (Arial Hebrew and then Geeza Pro on macOS).
+pub(crate) fn pick_rtl_fonts(candidates: impl IntoIterator<Item = (String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    let mut missing = RTL_PROBES.to_vec();
+    let mut picked = Vec::new();
+    for (path, bytes) in candidates {
+        let before = missing.len();
+        missing.retain(|&c| !covers(&bytes, c));
+        if missing.len() < before {
+            picked.push((path, bytes));
+        }
+        if missing.is_empty() {
+            break;
+        }
+    }
+    picked
+}
+
+/// Whether the first face of the font `bytes` (the one egui loads) has a glyph for `c`.
+fn covers(bytes: &[u8], c: char) -> bool {
+    use cosmic_text::skrifa::{FontRef, MetadataProvider};
+    FontRef::from_index(bytes, 0).is_ok_and(|f| f.charmap().map(c).is_some())
 }
 
 fn first_readable(paths: &[&str]) -> Option<(String, Vec<u8>)> {
@@ -779,5 +821,30 @@ mod title_tests {
         assert_eq!(sanitize_title(&"x".repeat(65)), None);
         let long = "x".repeat(64);
         assert_eq!(sanitize_title(&long).as_deref(), Some(long.as_str()));
+    }
+}
+
+#[cfg(test)]
+mod rtl_font_tests {
+    use super::pick_rtl_fonts;
+    use crate::widgets::bidi::TEST_FONTS;
+
+    fn font(name: &str, bytes: &[u8]) -> (String, Vec<u8>) {
+        (name.to_string(), bytes.to_vec())
+    }
+
+    fn names(picked: Vec<(String, Vec<u8>)>) -> Vec<String> {
+        picked.into_iter().map(|(n, _)| n).collect()
+    }
+
+    #[test]
+    fn a_font_with_one_script_brings_another_for_the_other() {
+        let inter = desigma_fonts::bundled().iter().find(|a| a.family == super::UI_FONT_FAMILY && !a.italic).unwrap().data;
+        let [(_, hebrew), (_, arabic)] = TEST_FONTS;
+        // Inter covers neither script; the Hebrew-only font does not end the search.
+        let picked = pick_rtl_fonts([font("inter", inter), font("hebrew", hebrew), font("hebrew-again", hebrew), font("arabic", arabic)]);
+        assert_eq!(names(picked), ["hebrew", "arabic"]);
+        assert_eq!(names(pick_rtl_fonts([font("arabic", arabic), font("hebrew", hebrew)])), ["arabic", "hebrew"]);
+        assert!(pick_rtl_fonts([font("inter", inter)]).is_empty());
     }
 }
