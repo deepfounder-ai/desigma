@@ -610,7 +610,7 @@ impl Shell {
         }
         let p = ui.painter();
         let font = theme::font_body();
-        let text = crate::i18n::tr_text(&t.text);
+        let text = widgets::bidi::display(&crate::i18n::tr_text(&t.text)).into_owned();
         let w = widgets::text_width(p, &text, &font) + 48.0;
         let r = Rect::from_center_size(
             Pos2::new(screen.center().x, screen.bottom() - theme::TOAST_BOTTOM - theme::TOAST_HEIGHT / 2.0),

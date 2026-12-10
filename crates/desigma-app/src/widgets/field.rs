@@ -34,16 +34,35 @@ pub fn edit_text_hint(
 ) -> Option<String> {
     let focused = ui.memory(|m| m.has_focus(id));
     let mut buf = if focused { ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| display.to_string()) } else { display.to_string() };
+    // egui edits right-to-left text in left-to-right order. While the text being edited has Hebrew or
+    // Arabic, the TextEdit keeps the typing, clipboard and undo, and `paint_rtl_edit` draws the
+    // text, the selection and the caret in screen order instead.
+    // Text typed or pasted this frame counts too, so the first Hebrew letter is never drawn by egui.
+    let incoming = || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) | egui::Event::Paste(t) if super::bidi::has_rtl(t))));
+    let rtl = focused && (super::bidi::has_rtl(&buf) || incoming());
+    let style = ui.style().clone();
+    let (sel_fill, caret) = (style.visuals.selection.bg_fill, style.visuals.text_cursor.stroke);
+    if rtl {
+        if super::bidi::base_rtl(&buf) {
+            swap_arrow_keys(ui);
+        }
+        let v = &mut ui.style_mut().visuals;
+        v.selection.bg_fill = Color32::TRANSPARENT;
+        v.text_cursor.stroke.color = Color32::TRANSPARENT;
+    }
     let te = TextEdit::singleline(&mut buf)
         .id(id)
         .font(font.clone())
-        .text_color(if focused { color } else { Color32::TRANSPARENT })
+        .text_color(if focused && !rtl { color } else { Color32::TRANSPARENT })
         .frame(egui::Frame::NONE)
         .margin(Margin::symmetric(pad_x as i8, 0))
         .vertical_align(Align::Center)
         .min_size(rect.size())
         .desired_width(rect.width());
     let out = ui.put(rect, te);
+    if rtl {
+        ui.set_style(style);
+    }
     if out.gained_focus() {
         let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
         state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(buf.chars().count()))));
@@ -59,15 +78,160 @@ pub fn edit_text_hint(
         }
     } else if !focused {
         super::field_text(&p, rect, pad_x, pad_x, &buf, font, color);
+    } else if rtl {
+        paint_rtl_edit(ui, &p, &out, rect, id, pad_x, &buf, font, color, sel_fill, caret);
     }
     if out.lost_focus() {
-        ui.data_mut(|d| d.remove_temp::<String>(id));
+        ui.data_mut(|d| {
+            d.remove_temp::<String>(id);
+            d.remove_temp::<f32>(id.with("rtl-scroll"));
+            d.remove_temp::<usize>(id.with("rtl-anchor"));
+        });
         let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if !esc && buf != display {
             return Some(buf);
         }
     }
     None
+}
+
+/// Left and Right follow the screen in text that reads right to left: egui moves the cursor through
+/// the text, so the two keys trade places before the `TextEdit` sees them.
+fn swap_arrow_keys(ui: &Ui) {
+    ui.ctx().input_mut(|i| {
+        for e in &mut i.events {
+            if let egui::Event::Key { key, .. } = e {
+                *key = match *key {
+                    egui::Key::ArrowLeft => egui::Key::ArrowRight,
+                    egui::Key::ArrowRight => egui::Key::ArrowLeft,
+                    k => k,
+                };
+            }
+        }
+    });
+}
+
+/// A grapheme of the edited text: its char range, whether it sits in right-to-left text, and its
+/// left and right edge on screen (relative to the galley).
+type GraphemeBox = (std::ops::Range<usize>, bool, f32, f32);
+
+/// The screen box of every grapheme of `text`, whose [`super::bidi::display`] form `g` is `width`
+/// wide. Each grapheme is measured on its own and the widths are scaled to `width` (kerning). The
+/// galley's glyphs are not used: egui 0.35 adds zero-width glyphs to a right-to-left run, so they
+/// no longer match the chars one to one.
+fn grapheme_boxes(p: &Painter, text: &str, font: &FontId, width: f32) -> Vec<GraphemeBox> {
+    let chars: Vec<char> = text.chars().collect();
+    let graphemes = super::bidi::visual_graphemes(text);
+    let widths: Vec<f32> = graphemes.iter().map(|(r, _)| super::text_width(p, &chars[r.clone()].iter().collect::<String>(), font)).collect();
+    let total: f32 = widths.iter().sum();
+    let scale = if total > 0.0 { width / total } else { 1.0 };
+    let mut x = 0.0;
+    graphemes
+        .into_iter()
+        .zip(widths)
+        .map(|((r, rtl), w)| {
+            let left = x;
+            x += w * scale;
+            (r, rtl, left, x)
+        })
+        .collect()
+}
+
+/// Where the caret before char `k` stands: the leading edge of that grapheme (its right edge in
+/// right-to-left text), or the trailing edge of the last one at the end of the text.
+fn caret_x(boxes: &[GraphemeBox], k: usize) -> f32 {
+    let lead = |&(_, rtl, l, r): &GraphemeBox| if rtl { r } else { l };
+    let trail = |&(_, rtl, l, r): &GraphemeBox| if rtl { l } else { r };
+    if let Some(b) = boxes.iter().find(|b| b.0.start == k) {
+        return lead(b);
+    }
+    if let Some(b) = boxes.iter().find(|b| b.0.end == k) {
+        return trail(b);
+    }
+    boxes.iter().find(|b| b.0.contains(&k)).map(lead).unwrap_or(0.0)
+}
+
+/// The caret position (char index) nearest to `x`.
+fn caret_at(boxes: &[GraphemeBox], x: f32) -> usize {
+    let mut best = (0, f32::MAX);
+    for b in boxes {
+        for k in [b.0.start, b.0.end] {
+            let d = (caret_x(boxes, k) - x).abs();
+            if d < best.1 {
+                best = (k, d);
+            }
+        }
+    }
+    best.0
+}
+
+/// Paints focused text that has right-to-left script in screen order, with the selection and caret
+/// of the `TextEdit` (whose own drawing is hidden), and moves that cursor to where the pointer
+/// presses or drags, since the `TextEdit` maps the pointer onto its left-to-right layout.
+#[allow(clippy::too_many_arguments)]
+fn paint_rtl_edit(
+    ui: &Ui,
+    p: &Painter,
+    out: &Response,
+    rect: Rect,
+    id: Id,
+    pad_x: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    sel_fill: Color32,
+    caret: Stroke,
+) {
+    let g = p.layout_no_wrap(super::bidi::display(text).into_owned(), font.clone(), color);
+    let top = super::snap_y(p, super::centered_baseline(rect, &font) - super::galley_baseline(&g));
+    let boxes = grapheme_boxes(p, text, &font, g.size().x);
+    let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    let n = text.chars().count();
+    let (mut primary, mut secondary) =
+        state.cursor.char_range().map_or((n, n), |r| (usize::from(r.primary.index).min(n), usize::from(r.secondary.index).min(n)));
+
+    // Keep the caret in view when the text is wider than the field; text that reads right to left
+    // starts scrolled to its right end.
+    let avail = (rect.width() - 2.0 * pad_x).max(1.0);
+    let scroll_id = id.with("rtl-scroll");
+    let max_scroll = (g.size().x - avail).max(0.0);
+    let mut scroll = ui.data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(if super::bidi::base_rtl(text) { max_scroll } else { 0.0 });
+    let origin = |scroll: f32| rect.left() + pad_x - scroll;
+
+    if out.double_clicked() {
+        (primary, secondary) = (n, 0);
+    } else if !out.gained_focus() {
+        if let Some(pos) = out.interact_pointer_pos() {
+            let k = caret_at(&boxes, pos.x - origin(scroll));
+            let anchor_id = id.with("rtl-anchor");
+            if ui.input(|i| i.pointer.any_pressed()) {
+                ui.data_mut(|d| d.insert_temp(anchor_id, k));
+                (primary, secondary) = (k, k);
+            } else if out.dragged() {
+                secondary = ui.data(|d| d.get_temp::<usize>(anchor_id)).unwrap_or(secondary);
+                primary = k;
+            }
+        }
+    }
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(secondary), CCursor::new(primary))));
+    state.store(ui.ctx(), id);
+
+    let cx = caret_x(&boxes, primary);
+    scroll = scroll.min(cx).max(cx - avail).clamp(0.0, max_scroll);
+    ui.data_mut(|d| d.insert_temp(scroll_id, scroll));
+    let x0 = origin(scroll);
+    let (lo, hi) = (primary.min(secondary), primary.max(secondary));
+    let (y0, y1) = (top, top + g.size().y);
+    for (r, _, l, rr) in &boxes {
+        if r.start < hi && r.end > lo {
+            p.rect_filled(Rect::from_min_max(Pos2::new(x0 + l, y0), Pos2::new(x0 + rr, y1)), 0.0, sel_fill);
+        }
+    }
+    p.galley(Pos2::new(x0, top), g, color);
+    if lo == hi {
+        let x = super::snap_y(p, x0 + cx);
+        p.line_segment([Pos2::new(x, y0), Pos2::new(x, y1)], caret);
+    }
 }
 
 pub(crate) fn parse_number(s: &str) -> Option<f32> {

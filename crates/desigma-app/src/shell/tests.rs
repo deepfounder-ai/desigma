@@ -990,6 +990,7 @@ mod motion_timeline;
 mod proto;
 mod proto_motion;
 mod proto_vars;
+mod rtl;
 mod svg;
 mod typography;
 mod variables;
