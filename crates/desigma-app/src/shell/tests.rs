@@ -12,6 +12,8 @@ struct Sim {
     mods: Modifiers,
     cursor: egui::CursorIcon,
     shapes: Vec<egui::epaint::ClippedShape>,
+    /// Where the last frame asked the platform to put the IME's candidate window.
+    ime: Option<egui::output::IMEOutput>,
 }
 
 impl Sim {
@@ -21,7 +23,7 @@ impl Sim {
     fn with(opts: Options) -> Self {
         let ctx = Context::default();
         let shell = Shell::build(&ctx, opts);
-        let mut s = Sim { ctx, shell, t: 0.0, pos: Pos2::new(700.0, 500.0), mods: Modifiers::NONE, cursor: egui::CursorIcon::Default, shapes: Vec::new() };
+        let mut s = Sim { ctx, shell, t: 0.0, pos: Pos2::new(700.0, 500.0), mods: Modifiers::NONE, cursor: egui::CursorIcon::Default, shapes: Vec::new(), ime: None };
         s.frame(vec![]);
         s.frame(vec![]);
         s
@@ -46,6 +48,7 @@ impl Sim {
             shell.draw(ui)
         });
         self.cursor = out.platform_output.cursor_icon;
+        self.ime = out.platform_output.ime;
         self.shapes = out.shapes;
     }
     fn app(&self) -> &App {

@@ -31,8 +31,10 @@ pub fn elide(p: &Painter, s: &str, font: &FontId, max_w: f32) -> String {
 }
 
 /// [`elide`] in logical order: the ellipsis goes at the end of the text, whatever its direction.
+/// Widths are those of the painted ([`bidi::display`]) form, where bidi controls take no room.
 fn elide_logical(p: &Painter, s: &str, font: &FontId, max_w: f32) -> String {
-    if text_width(p, s, font) <= max_w {
+    let width = |s: &str| text_width(p, &bidi::display(s), font);
+    if width(s) <= max_w {
         return s.to_string();
     }
     let chars: Vec<char> = s.chars().collect();
@@ -40,7 +42,7 @@ fn elide_logical(p: &Painter, s: &str, font: &FontId, max_w: f32) -> String {
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
         let cand: String = chars[..mid].iter().collect::<String>() + "…";
-        if text_width(p, &cand, font) <= max_w {
+        if width(&cand) <= max_w {
             lo = mid;
         } else {
             hi = mid - 1;

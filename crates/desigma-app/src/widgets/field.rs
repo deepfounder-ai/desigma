@@ -2,7 +2,8 @@
 
 use super::*;
 use egui::text::{CCursor, CCursorRange};
-use egui::{Align, Margin, TextEdit};
+use egui::{Align, Galley, Margin, TextEdit};
+use std::ops::Range;
 
 #[derive(Clone, Copy)]
 pub enum Prefix {
@@ -37,15 +38,23 @@ pub fn edit_text_hint(
     // egui edits right-to-left text in left-to-right order. While the text being edited has Hebrew or
     // Arabic, the TextEdit keeps the typing, clipboard and undo, and `paint_rtl_edit` draws the
     // text, the selection and the caret in screen order instead.
-    // Text typed or pasted this frame counts too, so the first Hebrew letter is never drawn by egui.
-    let incoming = || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) | egui::Event::Paste(t) if super::bidi::has_rtl(t))));
+    // Text typed, pasted or composed in an IME this frame counts too, so the first Hebrew letter is
+    // never drawn by egui.
+    let incoming = || {
+        ui.input(|i| {
+            i.events.iter().any(|e| match e {
+                egui::Event::Text(t) | egui::Event::Paste(t) => super::bidi::has_rtl(t),
+                egui::Event::Ime(egui::ImeEvent::Commit(t) | egui::ImeEvent::Preedit { text: t, .. }) => super::bidi::has_rtl(t),
+                _ => false,
+            })
+        })
+    };
     let rtl = focused && (super::bidi::has_rtl(&buf) || incoming());
     let style = ui.style().clone();
     let (sel_fill, caret) = (style.visuals.selection.bg_fill, style.visuals.text_cursor.stroke);
     if rtl {
-        if super::bidi::base_rtl(&buf) {
-            swap_arrow_keys(ui);
-        }
+        let g = ui.painter().layout_no_wrap(super::bidi::display(&buf).into_owned(), font.clone(), color);
+        visual_arrow_keys(ui, id, &buf, &grapheme_boxes(&buf, &g));
         let v = &mut ui.style_mut().visuals;
         v.selection.bg_fill = Color32::TRANSPARENT;
         v.text_cursor.stroke.color = Color32::TRANSPARENT;
@@ -86,6 +95,7 @@ pub fn edit_text_hint(
             d.remove_temp::<String>(id);
             d.remove_temp::<f32>(id.with("rtl-scroll"));
             d.remove_temp::<usize>(id.with("rtl-anchor"));
+            d.remove_temp::<CaretStop>(id.with("rtl-stop"));
         });
         let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if !esc && buf != display {
@@ -95,79 +105,228 @@ pub fn edit_text_hint(
     None
 }
 
-/// Left and Right follow the screen in text that reads right to left: egui moves the cursor through
-/// the text, so the two keys trade places before the `TextEdit` sees them.
-fn swap_arrow_keys(ui: &Ui) {
-    ui.ctx().input_mut(|i| {
-        for e in &mut i.events {
-            if let egui::Event::Key { key, .. } = e {
-                *key = match *key {
-                    egui::Key::ArrowLeft => egui::Key::ArrowRight,
-                    egui::Key::ArrowRight => egui::Key::ArrowLeft,
-                    k => k,
-                };
-            }
+/// Left and Right with Ctrl, Alt or Cmd (word and line jumps) are left to egui, which moves through
+/// the text: in text that reads right to left the two keys trade places first.
+fn swap_arrow_keys(i: &mut egui::InputState) {
+    for e in &mut i.events {
+        if let egui::Event::Key { key, .. } = e {
+            *key = match *key {
+                egui::Key::ArrowLeft => egui::Key::ArrowRight,
+                egui::Key::ArrowRight => egui::Key::ArrowLeft,
+                k => k,
+            };
         }
-    });
+    }
 }
 
-/// A grapheme of the edited text: its char range, whether it sits in right-to-left text, and its
-/// left and right edge on screen (relative to the galley).
-type GraphemeBox = (std::ops::Range<usize>, bool, f32, f32);
+/// A grapheme of the edited text, in screen order: its char range, whether it sits in right-to-left
+/// text, and its left and right edge on screen (relative to the galley).
+type GraphemeBox = (Range<usize>, bool, f32, f32);
 
-/// The screen box of every grapheme of `text`, whose [`super::bidi::display`] form `g` is `width`
-/// wide. Each grapheme is measured on its own and the widths are scaled to `width` (kerning). The
-/// galley's glyphs are not used: egui 0.35 adds zero-width glyphs to a right-to-left run, so they
-/// no longer match the chars one to one.
-fn grapheme_boxes(p: &Painter, text: &str, font: &FontId, width: f32) -> Vec<GraphemeBox> {
+/// The screen box of every grapheme of `text`, read off `g`, the galley of its
+/// [`super::bidi::display`] form, so Arabic letters are measured in the joined forms they are
+/// painted in. The galley's glyphs come in screen order, as [`super::bidi::visual_graphemes`] does,
+/// so each glyph that advances is matched to the next grapheme that starts with its char. Glyphs
+/// that take no room are skipped: marks, the zero-width space of `display`, and the extra glyphs
+/// egui 0.35 adds at the end of a right-to-left run (which is why chars and glyphs do not line up
+/// one to one). The graphemes of a ligature (lam-alef) share its glyph evenly, and bidi controls,
+/// which `display` leaves out, take no room.
+fn grapheme_boxes(text: &str, g: &Galley) -> Vec<GraphemeBox> {
+    let glyphs: Vec<(f32, f32, char)> = g
+        .rows
+        .iter()
+        .flat_map(|r| r.row.glyphs.iter().filter(|gl| gl.advance_width > 0.0).map(move |gl| (r.pos.x + gl.pos.x, gl.advance_width, gl.chr)))
+        .collect();
+    boxes_from_glyphs(text, &glyphs)
+}
+
+/// [`grapheme_boxes`] from the glyphs that advance, as (left edge, advance, char), in screen order.
+fn boxes_from_glyphs(text: &str, glyphs: &[(f32, f32, char)]) -> Vec<GraphemeBox> {
     let chars: Vec<char> = text.chars().collect();
-    let graphemes = super::bidi::visual_graphemes(text);
-    let widths: Vec<f32> = graphemes.iter().map(|(r, _)| super::text_width(p, &chars[r.clone()].iter().collect::<String>(), font)).collect();
-    let total: f32 = widths.iter().sum();
-    let scale = if total > 0.0 { width / total } else { 1.0 };
-    let mut x = 0.0;
-    graphemes
-        .into_iter()
-        .zip(widths)
-        .map(|((r, rtl), w)| {
-            let left = x;
-            x += w * scale;
-            (r, rtl, left, x)
-        })
-        .collect()
-}
-
-/// Where the caret before char `k` stands: the leading edge of that grapheme (its right edge in
-/// right-to-left text), or the trailing edge of the last one at the end of the text.
-fn caret_x(boxes: &[GraphemeBox], k: usize) -> f32 {
-    let lead = |&(_, rtl, l, r): &GraphemeBox| if rtl { r } else { l };
-    let trail = |&(_, rtl, l, r): &GraphemeBox| if rtl { l } else { r };
-    if let Some(b) = boxes.iter().find(|b| b.0.start == k) {
-        return lead(b);
-    }
-    if let Some(b) = boxes.iter().find(|b| b.0.end == k) {
-        return trail(b);
-    }
-    boxes.iter().find(|b| b.0.contains(&k)).map(lead).unwrap_or(0.0)
-}
-
-/// The caret position (char index) nearest to `x`.
-fn caret_at(boxes: &[GraphemeBox], x: f32) -> usize {
-    let mut best = (0, f32::MAX);
-    for b in boxes {
-        for k in [b.0.start, b.0.end] {
-            let d = (caret_x(boxes, k) - x).abs();
-            if d < best.1 {
-                best = (k, d);
+    let vis = super::bidi::visual_graphemes(text);
+    let hidden: Vec<bool> = vis.iter().map(|(r, _)| chars[r.clone()].iter().all(|&c| super::bidi::bidi_control(c))).collect();
+    let same = |c: char, glyph: char| c == glyph || unicode_bidi_mirroring::get_mirrored(c) == Some(glyph);
+    let mut span: Vec<Option<(f32, f32)>> = vec![None; vis.len()];
+    let mut next = 0;
+    for (k, &(x, w, c)) in glyphs.iter().enumerate() {
+        let right = glyphs.get(k + 1).map_or(x + w, |n| n.0.max(x));
+        // A ligature's glyph carries its first char: in right-to-left text that grapheme comes after
+        // the others on screen, so look a few graphemes ahead.
+        match (next..vis.len().min(next + 4)).find(|&j| !hidden[j] && same(chars[vis[j].0.start], c)) {
+            Some(j) => {
+                span[j] = Some((x, right));
+                next = j + 1;
             }
+            // A second glyph of the same grapheme.
+            None => match (0..next).rev().find(|&j| span[j].is_some()) {
+                Some(j) => span[j] = span[j].map(|(l, _)| (l, right)),
+                None if next < vis.len() => {
+                    span[next] = Some((x, right));
+                    next += 1;
+                }
+                None => {}
+            },
         }
     }
-    best.0
+    // A grapheme without a glyph of its own (inside a ligature) shares the glyph of the grapheme
+    // before it in the text: on its left in left-to-right text, on its right in right-to-left text.
+    let mut owner: Vec<Option<usize>> = (0..vis.len()).map(|j| span[j].map(|_| j)).collect();
+    for j in 0..vis.len() {
+        if owner[j].is_some() || hidden[j] {
+            continue;
+        }
+        let left = (0..j).rev().find(|&i| span[i].is_some());
+        let right = (j + 1..vis.len()).find(|&i| span[i].is_some());
+        owner[j] = if vis[j].1 { right.or(left) } else { left.or(right) };
+    }
+    let mut out: Vec<GraphemeBox> = Vec::with_capacity(vis.len());
+    let mut x = glyphs.first().map_or(0.0, |g| g.0);
+    for (j, (r, rtl)) in vis.iter().enumerate() {
+        let (l, rr) = match owner[j] {
+            Some(o) => {
+                let (l, rr) = span[o].unwrap_or((x, x));
+                let members: Vec<usize> = (0..vis.len()).filter(|&i| owner[i] == Some(o)).collect();
+                let at = members.iter().position(|&i| i == j).unwrap_or(0) as f32;
+                let part = (rr - l) / members.len() as f32;
+                (l + part * at, l + part * (at + 1.0))
+            }
+            None => (x, x),
+        };
+        out.push((r.clone(), *rtl, l, rr));
+        x = rr;
+    }
+    out
+}
+
+/// The x of caret stop `s`: stop `s` is the left edge of box `s`; the last stop is the right end.
+fn stop_x(boxes: &[GraphemeBox], s: usize) -> f32 {
+    boxes.get(s).map_or_else(|| boxes.last().map_or(0.0, |b| b.3), |b| b.2)
+}
+
+/// The char index at the left or right edge of a box: the end of a right-to-left grapheme is its
+/// left edge.
+fn edge(b: &GraphemeBox, right: bool) -> usize {
+    if b.1 == right {
+        b.0.start
+    } else {
+        b.0.end
+    }
+}
+
+/// The char index a caret at stop `s` stands for, as the right edge of the box on its left
+/// (`from_left`) or the left edge of the box on its right. Where text changes direction, the two
+/// differ.
+fn index_at_stop(boxes: &[GraphemeBox], s: usize, from_left: bool) -> usize {
+    let left = s.checked_sub(1).and_then(|i| boxes.get(i));
+    match (left, boxes.get(s)) {
+        (Some(b), _) if from_left => edge(b, true),
+        (_, Some(b)) => edge(b, false),
+        (Some(b), None) => edge(b, true),
+        (None, None) => 0,
+    }
+}
+
+/// Where the caret before char `k` stands by default: the leading edge of that grapheme (its right
+/// edge in right-to-left text), or the trailing edge of the last one at the end of the text.
+fn stop_of(boxes: &[GraphemeBox], k: usize) -> usize {
+    let lead = |i: usize| if boxes[i].1 { i + 1 } else { i };
+    let trail = |i: usize| if boxes[i].1 { i } else { i + 1 };
+    if let Some(i) = boxes.iter().position(|b| b.0.start == k) {
+        return lead(i);
+    }
+    if let Some(i) = boxes.iter().position(|b| b.0.end == k) {
+        return trail(i);
+    }
+    boxes.iter().position(|b| b.0.contains(&k)).map_or(0, lead)
+}
+
+/// The caret stop the field remembers for its cursor: the same char index can stand at two places
+/// where the text changes direction, so the stop the arrow keys or the pointer chose is kept, as
+/// long as the cursor and the text are those it was chosen for.
+#[derive(Clone, Default)]
+struct CaretStop {
+    index: usize,
+    stop: usize,
+    text: String,
+}
+
+fn caret_stop(ui: &Ui, id: Id, boxes: &[GraphemeBox], text: &str, index: usize) -> usize {
+    ui.data(|d| d.get_temp::<CaretStop>(id.with("rtl-stop")))
+        .filter(|c| c.index == index && c.text == text && c.stop <= boxes.len())
+        .map_or_else(|| stop_of(boxes, index), |c| c.stop)
+}
+
+fn keep_caret_stop(ui: &Ui, id: Id, text: &str, index: usize, stop: usize) {
+    ui.data_mut(|d| d.insert_temp(id.with("rtl-stop"), CaretStop { index, stop, text: text.to_string() }));
+}
+
+/// The caret stop nearest to `x`, and the char index it stands for (that of the grapheme `x` falls in).
+fn caret_at(boxes: &[GraphemeBox], x: f32) -> (usize, usize) {
+    let s = (0..=boxes.len()).min_by(|&a, &b| (stop_x(boxes, a) - x).abs().total_cmp(&(stop_x(boxes, b) - x).abs())).unwrap_or(0);
+    (index_at_stop(boxes, s, x < stop_x(boxes, s)), s)
+}
+
+/// Left and Right move the caret one grapheme on screen, also across a change of direction, with
+/// Shift extending the selection. They are taken out of the input before the `TextEdit` sees them,
+/// which would move through the text instead.
+fn visual_arrow_keys(ui: &Ui, id: Id, text: &str, boxes: &[GraphemeBox]) {
+    let base_rtl = super::bidi::base_rtl(text);
+    let moves = ui.ctx().input_mut(|i| {
+        let mut moves = Vec::new();
+        i.events.retain(|e| match e {
+            egui::Event::Key { key: key @ (egui::Key::ArrowLeft | egui::Key::ArrowRight), pressed, modifiers, .. }
+                if !(modifiers.ctrl || modifiers.alt || modifiers.command || modifiers.mac_cmd) =>
+            {
+                if *pressed {
+                    moves.push((*key == egui::Key::ArrowRight, modifiers.shift));
+                }
+                false
+            }
+            _ => true,
+        });
+        if base_rtl {
+            swap_arrow_keys(i);
+        }
+        moves
+    });
+    if moves.is_empty() {
+        return;
+    }
+    let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    let n = text.chars().count();
+    let (mut primary, mut secondary) =
+        state.cursor.char_range().map_or((n, n), |r| (usize::from(r.primary.index).min(n), usize::from(r.secondary.index).min(n)));
+    let mut stop = caret_stop(ui, id, boxes, text, primary);
+    for (right, shift) in moves {
+        if !shift && primary != secondary {
+            // A selection collapses to its edge on that side.
+            let other = stop_of(boxes, secondary);
+            if (other > stop) == right {
+                (primary, stop) = (secondary, other);
+            }
+            secondary = primary;
+            continue;
+        }
+        // Step to the next stop that is somewhere else on screen (past bidi controls, which take no room).
+        let x = stop_x(boxes, stop);
+        let moved = |s: usize| (stop_x(boxes, s) - x).abs() > 0.01;
+        let found = if right { (stop + 1..=boxes.len()).find(|&s| moved(s)) } else { (0..stop).rev().find(|&s| moved(s)) };
+        let Some(s) = found else { continue };
+        stop = s;
+        primary = index_at_stop(boxes, s, right);
+        if !shift {
+            secondary = primary;
+        }
+    }
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(secondary), CCursor::new(primary))));
+    state.store(ui.ctx(), id);
+    keep_caret_stop(ui, id, text, primary, stop);
 }
 
 /// Paints focused text that has right-to-left script in screen order, with the selection and caret
 /// of the `TextEdit` (whose own drawing is hidden), and moves that cursor to where the pointer
-/// presses or drags, since the `TextEdit` maps the pointer onto its left-to-right layout.
+/// presses or drags, since the `TextEdit` maps the pointer onto its left-to-right layout. The IME
+/// candidate window is placed at the painted caret.
 #[allow(clippy::too_many_arguments)]
 fn paint_rtl_edit(
     ui: &Ui,
@@ -184,7 +343,7 @@ fn paint_rtl_edit(
 ) {
     let g = p.layout_no_wrap(super::bidi::display(text).into_owned(), font.clone(), color);
     let top = super::snap_y(p, super::centered_baseline(rect, &font) - super::galley_baseline(&g));
-    let boxes = grapheme_boxes(p, text, &font, g.size().x);
+    let boxes = grapheme_boxes(text, &g);
     let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
     let n = text.chars().count();
     let (mut primary, mut secondary) =
@@ -202,21 +361,23 @@ fn paint_rtl_edit(
         (primary, secondary) = (n, 0);
     } else if !out.gained_focus() {
         if let Some(pos) = out.interact_pointer_pos() {
-            let k = caret_at(&boxes, pos.x - origin(scroll));
+            let (k, stop) = caret_at(&boxes, pos.x - origin(scroll));
             let anchor_id = id.with("rtl-anchor");
             if ui.input(|i| i.pointer.any_pressed()) {
                 ui.data_mut(|d| d.insert_temp(anchor_id, k));
                 (primary, secondary) = (k, k);
+                keep_caret_stop(ui, id, text, k, stop);
             } else if out.dragged() {
                 secondary = ui.data(|d| d.get_temp::<usize>(anchor_id)).unwrap_or(secondary);
                 primary = k;
+                keep_caret_stop(ui, id, text, k, stop);
             }
         }
     }
     state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(secondary), CCursor::new(primary))));
     state.store(ui.ctx(), id);
 
-    let cx = caret_x(&boxes, primary);
+    let cx = stop_x(&boxes, caret_stop(ui, id, &boxes, text, primary));
     scroll = scroll.min(cx).max(cx - avail).clamp(0.0, max_scroll);
     ui.data_mut(|d| d.insert_temp(scroll_id, scroll));
     let x0 = origin(scroll);
@@ -228,10 +389,19 @@ fn paint_rtl_edit(
         }
     }
     p.galley(Pos2::new(x0, top), g, color);
+    let x = super::snap_y(p, x0 + cx);
     if lo == hi {
-        let x = super::snap_y(p, x0 + cx);
         p.line_segment([Pos2::new(x, y0), Pos2::new(x, y1)], caret);
     }
+    // The `TextEdit` told the platform where its own (hidden) caret is; the IME's candidate window
+    // belongs at the painted one.
+    let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+    let cursor = Rect::from_min_max(Pos2::new(x, y0), Pos2::new(x + caret.width.max(1.0), y1));
+    ui.output_mut(|o| {
+        if let Some(ime) = &mut o.ime {
+            ime.cursor_rect = to_global * cursor;
+        }
+    });
 }
 
 pub(crate) fn parse_number(s: &str) -> Option<f32> {
@@ -396,5 +566,72 @@ mod tests {
         assert_eq!(parse_number("-4"), Some(-4.0));
         assert_eq!(parse_number("abc"), None);
         assert_eq!(parse_number("1/0"), None);
+    }
+
+    fn layout(ctx: &egui::Context, text: &str) -> std::sync::Arc<Galley> {
+        ctx.fonts_mut(|f| f.layout_no_wrap(super::super::bidi::display(text).into_owned(), theme::font_body(), Color32::WHITE))
+    }
+
+    /// The glyphs that advance, as (left, right), from left to right.
+    fn glyph_edges(g: &Galley) -> Vec<(f32, f32)> {
+        g.rows.iter().flat_map(|r| r.row.glyphs.iter().filter(|gl| gl.advance_width > 0.0).map(move |gl| (r.pos.x + gl.pos.x, r.pos.x + gl.pos.x + gl.advance_width))).collect()
+    }
+
+    /// Glyphs sit on whole pixels, so their edges and advances differ by a fraction of one.
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.5
+    }
+
+    #[test]
+    fn joined_arabic_letters_get_the_boxes_of_their_joined_forms() {
+        let ctx = super::super::bidi::test_fonts_ctx();
+        // Three dual-joining letters: initial, medial and final forms, painted right to left.
+        let text = "بيت";
+        let g = layout(&ctx, text);
+        let boxes = grapheme_boxes(text, &g);
+        let glyphs = glyph_edges(&g);
+        assert_eq!(boxes.len(), 3);
+        assert_eq!(glyphs.len(), 3);
+        // Screen order: the last letter on the left.
+        assert_eq!(boxes.iter().map(|b| b.0.start).collect::<Vec<_>>(), [2, 1, 0]);
+        for (b, (l, r)) in boxes.iter().zip(&glyphs) {
+            assert!(close(b.2, *l) && close(b.3, *r), "box {b:?} vs glyph {l}..{r}");
+        }
+        // Each letter alone takes another width, which is how the caret used to drift.
+        let alone = |c: &str| layout(&ctx, c).size().x;
+        assert!(boxes.iter().zip(["ت", "ي", "ب"]).any(|(b, c)| (b.3 - b.2 - alone(c)).abs() > 0.5));
+        // The caret at the start of the text stands at its right end, before each letter at its right edge.
+        assert!(close(stop_x(&boxes, stop_of(&boxes, 0)), g.size().x));
+        assert!(close(stop_x(&boxes, stop_of(&boxes, 1)), glyphs[1].1));
+        assert!(close(stop_x(&boxes, stop_of(&boxes, 3)), glyphs[0].0));
+    }
+
+    #[test]
+    fn a_ligature_is_shared_by_its_letters() {
+        // The test fonts draw lam-alef as two glyphs, so the ligatures here are made up: one glyph
+        // carries the first char of its letters.
+        let starts = |b: &[GraphemeBox]| b.iter().map(|b| (b.0.start, b.2, b.3)).collect::<Vec<_>>();
+        // Right to left: alef is on the left of lam on screen, and shares lam's glyph.
+        assert_eq!(starts(&boxes_from_glyphs("لا", &[(0.0, 10.0, 'ل')])), [(1, 0.0, 5.0), (0, 5.0, 10.0)]);
+        // Left to right: "fi" as one glyph, then "x".
+        assert_eq!(starts(&boxes_from_glyphs("fix", &[(0.0, 8.0, 'f'), (8.0, 6.0, 'x')])), [(0, 0.0, 4.0), (1, 4.0, 8.0), (2, 8.0, 14.0)]);
+        // A grapheme drawn as two glyphs keeps both.
+        assert_eq!(starts(&boxes_from_glyphs("ab", &[(0.0, 4.0, 'a'), (4.0, 2.0, 'a'), (6.0, 5.0, 'b')])), [(0, 0.0, 6.0), (1, 6.0, 11.0)]);
+    }
+
+    #[test]
+    fn mixed_text_boxes_tile_the_painted_text() {
+        let ctx = super::super::bidi::test_fonts_ctx();
+        for text in ["Header כותרת", "رقم١٢٣ ok", "כפתור (ראשי)", "שָׁלוֹם", "abc\u{200F}", "لا سلام"] {
+            let g = layout(&ctx, text);
+            let boxes = grapheme_boxes(text, &g);
+            assert_eq!(boxes.len(), super::super::bidi::visual_graphemes(text).len(), "{text}");
+            // Glyphs are placed on whole pixels while the galley's width adds up their advances,
+            // so the two ends may part by up to a pixel over a line.
+            assert!(close(boxes[0].2, 0.0) && (boxes.last().unwrap().3 - g.size().x).abs() < 1.0, "{text}: {boxes:?} in {}", g.size().x);
+            for w in boxes.windows(2) {
+                assert!(close(w[0].3, w[1].2), "{text}: {boxes:?}");
+            }
+        }
     }
 }
