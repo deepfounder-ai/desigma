@@ -17,8 +17,16 @@ use unicode_segmentation::UnicodeSegmentation;
 /// A character of a right-to-left script block (Hebrew, Arabic, Syriac, Thaana, NKo, Samaritan,
 /// Mandaic and their presentation forms). The UI font has none of these, so they come from a
 /// fallback font and egui shapes each unbroken stretch of them as one run that harfrust reverses.
+/// The Arabic letter mark sits in the Arabic block but is a [`bidi_control`].
 fn rtl_script(c: char) -> bool {
-    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
+    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF) && !bidi_control(c)
+}
+
+/// An invisible bidi formatting character: the left-to-right, right-to-left and Arabic letter
+/// marks, the embeddings and overrides, and the isolates. They steer [`display`]'s reordering, but
+/// no UI font draws them (they would show as boxes), so [`display`] leaves them out.
+pub fn bidi_control(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// True when `s` has right-to-left script, so [`display`] would change it.
@@ -62,10 +70,11 @@ pub fn visual_graphemes(s: &str) -> Vec<(Range<usize>, bool)> {
     out
 }
 
-/// `s` in the order to hand to egui so that it reads right on screen. Text without any
-/// right-to-left script is returned as it is.
+/// `s` in the order to hand to egui so that it reads right on screen, without its
+/// [`bidi_control`] characters. Text without right-to-left script or bidi controls is returned as
+/// it is.
 pub fn display(s: &str) -> Cow<'_, str> {
-    if !has_rtl(s) {
+    if !s.chars().any(|c| rtl_script(c) || bidi_control(c)) {
         return Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len());
@@ -94,11 +103,15 @@ fn push_line(out: &mut String, line: &str) {
 /// One level run, already in its place on the line. A right-to-left run lists its pieces from the
 /// right; a stretch of right-to-left script inside it stays logical (the shaper reverses it), and
 /// brackets are mirrored. In a left-to-right run (Arabic-Indic digits, say) such a stretch is
-/// reversed ahead of time, so the shaper's reversal puts it back in reading order.
+/// reversed ahead of time, so the shaper's reversal puts it back in reading order. Bidi controls
+/// are dropped; one between two letters leaves them in one stretch, so Arabic stays joined.
 fn push_run(out: &mut String, text: &str, rtl: bool) {
     let mut pieces: Vec<(bool, &str)> = Vec::new();
     let mut start = None;
     for (at, g) in text.grapheme_indices(true) {
+        if g.chars().all(bidi_control) {
+            continue;
+        }
         let script = g.chars().next().is_some_and(rtl_script);
         match (script, start) {
             (true, None) => start = Some(at),
@@ -114,11 +127,13 @@ fn push_run(out: &mut String, text: &str, rtl: bool) {
     if let Some(s) = start {
         pieces.push((true, &text[s..]));
     }
+    // A stretch may hold bidi controls that sat between its letters.
+    let shown = |g: &&str| !g.chars().all(bidi_control);
     if rtl {
         for (script, piece) in pieces.into_iter().rev() {
             if script {
                 separate(out);
-                out.push_str(piece);
+                piece.graphemes(true).filter(shown).for_each(|g| out.push_str(g));
             } else {
                 push_mirrored(out, piece);
             }
@@ -127,7 +142,7 @@ fn push_run(out: &mut String, text: &str, rtl: bool) {
         for (script, piece) in pieces {
             if script {
                 separate(out);
-                piece.graphemes(true).rev().for_each(|g| out.push_str(g));
+                piece.graphemes(true).rev().filter(shown).for_each(|g| out.push_str(g));
             } else {
                 out.push_str(piece);
             }
@@ -149,30 +164,13 @@ fn separate(out: &mut String) {
     }
 }
 
-/// A grapheme shown inside right-to-left text: paired punctuation faces the other way.
+/// A grapheme shown inside right-to-left text: a character with a mirrored twin in Unicode
+/// (brackets, quotation marks, `≤`) faces the other way.
 fn push_mirrored(out: &mut String, g: &str) {
     let mut chars = g.chars();
-    let mirrored = match (chars.next(), chars.next()) {
-        (Some(c), None) => match c {
-            '(' => Some(')'),
-            ')' => Some('('),
-            '[' => Some(']'),
-            ']' => Some('['),
-            '{' => Some('}'),
-            '}' => Some('{'),
-            '<' => Some('>'),
-            '>' => Some('<'),
-            '«' => Some('»'),
-            '»' => Some('«'),
-            '‹' => Some('›'),
-            '›' => Some('‹'),
-            _ => None,
-        },
-        _ => None,
-    };
-    match mirrored {
-        Some(c) => out.push(c),
-        None => out.push_str(g),
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => out.push(unicode_bidi_mirroring::get_mirrored(c).unwrap_or(c)),
+        _ => out.push_str(g),
     }
 }
 
@@ -190,18 +188,20 @@ pub(crate) fn add_test_rtl_fonts(ctx: &egui::Context) {
     }
 }
 
+/// A context with Inter and [`TEST_FONTS`] loaded, ready to lay text out as the UI does.
+#[cfg(test)]
+pub(crate) fn test_fonts_ctx() -> egui::Context {
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    add_test_rtl_fonts(&ctx);
+    let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+    ctx
+}
+
 /// Lays `s` out through egui with Inter and the test fonts, as the UI paints it.
 #[cfg(test)]
 mod shaping_tests {
-    use super::{add_test_rtl_fonts, display};
-
-    fn ctx() -> egui::Context {
-        let ctx = egui::Context::default();
-        crate::theme::install_fonts(&ctx);
-        add_test_rtl_fonts(&ctx);
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
-        ctx
-    }
+    use super::{display, test_fonts_ctx as ctx};
 
     /// The chars of `painted` as egui shapes and places them, from left to right on screen. Zero-width
     /// glyphs (the separator, and the extra glyphs egui 0.35 adds to a right-to-left run) are left out.
@@ -245,6 +245,17 @@ mod shaping_tests {
             ("رقم١٢٣", "١٢٣مقر"),
         ] {
             assert_eq!(on_screen(&ctx, &display(text)), screen, "{text}");
+        }
+    }
+
+    #[test]
+    fn bidi_controls_paint_nothing() {
+        let ctx = ctx();
+        let width = |s: &str| ctx.fonts_mut(|f| f.layout_no_wrap(s.to_string(), crate::theme::font_body(), egui::Color32::WHITE)).size().x;
+        for (text, plain) in [("\u{200F}שלום 12\u{200F}", "שלום 12"), ("Name\u{2067}שלום\u{2069}", "Nameשלום"), ("abc\u{200E}", "abc")] {
+            let shown = display(text);
+            assert_eq!(on_screen(&ctx, &shown), on_screen(&ctx, &display(plain)), "{text:?}");
+            assert!((width(&shown) - width(&display(plain))).abs() < 0.5, "{text:?} takes no extra room");
         }
     }
 
@@ -311,6 +322,29 @@ mod tests {
     fn brackets_are_mirrored_in_right_to_left_text() {
         assert_eq!(display("(שלום)"), "(שלום)");
         assert_eq!(display("כפתור (ראשי)"), "(ראשי) כפתור");
+    }
+
+    #[test]
+    fn every_mirrored_character_of_unicode_faces_the_other_way() {
+        // Beyond brackets: comparison signs and the like, from Unicode's mirroring table.
+        assert_eq!(display("כפתור ≤ 5"), "5 ≥ כפתור");
+        assert_eq!(display("שלום ⟨עולם⟩"), "⟨עולם⟩ שלום");
+        // Left-to-right text keeps its characters.
+        assert_eq!(display("a ≤ b שלום"), "a ≤ b שלום");
+    }
+
+    #[test]
+    fn bidi_controls_are_left_out() {
+        assert_eq!(display("abc\u{200E}"), "abc");
+        assert_eq!(display("\u{200F}abc"), "abc");
+        assert_eq!(display("שלום\u{200F} עולם"), "עולם שלום");
+        // A control between letters keeps them in one stretch for the shaper (Arabic stays joined).
+        assert_eq!(display("שלו\u{200F}ם עולם"), "עולם שלום");
+        assert_eq!(display("رقم\u{061C}١٢"), "٢١\u{200B}رقم");
+        // An isolate still steers the order: the Hebrew inside reads as its own run.
+        assert_eq!(display("Name: \u{2067}שלום עולם\u{2069}!"), "Name: עולם שלום!");
+        assert!(!has_rtl("\u{061C}"), "the Arabic letter mark is a control, not a letter");
+        assert!(matches!(display("plain"), Cow::Borrowed("plain")));
     }
 
     #[test]
