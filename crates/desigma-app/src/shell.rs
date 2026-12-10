@@ -270,6 +270,7 @@ impl Shell {
             }
             Some("present-variables") => {}
             Some("libraries") => app.open_libraries(),
+            Some("ai-agent") => crate::ai::preset(&mut app),
             Some(panel @ ("plugins" | "plugin-install")) => {
                 app.open_plugins();
                 app.plugins.install_form = panel == "plugin-install";
@@ -667,6 +668,7 @@ impl eframe::App for Shell {
             ctx.request_repaint_after(std::time::Duration::from_millis(1000));
         }
         self.app.poll_bridge();
+        self.app.poll_ai(ctx);
         self.handle_opens(ctx);
         crate::collab::pump(&mut self.app, ctx);
         crate::aiimg::pump(&mut self.app);
