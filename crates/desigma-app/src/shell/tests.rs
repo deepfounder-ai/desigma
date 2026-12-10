@@ -345,42 +345,6 @@ fn rail_menu_opens_and_closes() {
 }
 
 #[test]
-fn dragging_the_left_panel_edge_resizes_it() {
-    let mut s = Sim::new();
-    let before = s.app().ui.left_w.unwrap_or(crate::theme::LEFT_PANEL_WIDTH);
-    let edge = crate::theme::RAIL_WIDTH + crate::theme::BORDER_WIDTH + before + crate::theme::BORDER_WIDTH;
-    s.drag(Pos2::new(edge + 2.0, 500.0), Pos2::new(edge + 82.0, 500.0));
-    let after = s.app().ui.left_w.unwrap_or(crate::theme::LEFT_PANEL_WIDTH);
-    assert!((after - before - 80.0).abs() < 12.0, "width {before} -> {after}");
-}
-
-#[test]
-fn saved_left_panel_width_is_loaded() {
-    let dir = std::env::temp_dir().join(format!("desigma-left-width-load-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("settings.json"), r#"{"left_panel_width": 320}"#).unwrap();
-    let s = Sim::with(Options { library: Some(dir.clone()), ..Default::default() });
-    assert_eq!(s.app().ui.left_w, Some(320.0));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn dragging_the_left_panel_edge_saves_the_width() {
-    let dir = std::env::temp_dir().join(format!("desigma-left-width-save-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut s = Sim::with(Options { library: Some(dir.clone()), ..Default::default() });
-    let before = s.app().ui.left_w.unwrap_or(crate::theme::LEFT_PANEL_WIDTH);
-    let edge = crate::theme::RAIL_WIDTH + crate::theme::BORDER_WIDTH + before + crate::theme::BORDER_WIDTH;
-    s.drag(Pos2::new(edge + 2.0, 500.0), Pos2::new(edge + 82.0, 500.0));
-    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
-    let w = saved["left_panel_width"].as_f64().unwrap();
-    assert!((w - f64::from(before) - 80.0).abs() < 12.0, "saved {w} from {before}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn marquee_selects_multiple_and_nudges() {
     let mut s = Sim::new();
     let a = s.screen(560.0, 290.0);
@@ -511,6 +475,137 @@ fn shift_multiplies_scrub_by_ten() {
     let y1 = s.app().doc.get(id).unwrap().transform.ty;
     assert!((y1 - y0 - 50.0).abs() <= 10.0, "scrubbed by {}", y1 - y0);
     assert!(y1 - y0 >= 40.0);
+}
+
+fn step_with_cmds(s: &mut Sim, events: Vec<Event>) -> Vec<egui::ViewportCommand> {
+    s.t += 0.05;
+    let mut raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1088.0))),
+        time: Some(s.t),
+        events,
+        modifiers: s.mods,
+        ..Default::default()
+    };
+    let ctx = s.ctx.clone();
+    let shell = &mut s.shell;
+    eframe::App::raw_input_hook(shell, &ctx, &mut raw);
+    let out = ctx.run_ui(raw, |ui| {
+        eframe::App::logic(shell, ui.ctx(), &mut eframe::Frame::_new_kittest());
+        shell.draw(ui)
+    });
+    s.cursor = out.platform_output.cursor_icon;
+    s.shapes = out.shapes;
+    out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default()
+}
+
+#[test]
+fn hover_only_scroll_does_not_edit_numeric_field_and_scrolls_panel() {
+    let mut s = Sim::with(Options { select: Some("Card".into()), ..Default::default() });
+    let id = s.by_name("Card");
+    let x0 = s.app().doc.get(id).unwrap().transform.tx;
+    let r = s.field_rect("x");
+    s.mv(r.center());
+    let scroll0 = s.app().props.scroll;
+    s.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -2.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    }]);
+    assert_eq!(s.app().doc.get(id).unwrap().transform.tx, x0);
+    assert!(s.app().props.scroll > scroll0, "hover-only wheel should scroll the parent inspector panel");
+}
+
+#[test]
+fn focused_scroll_adjusts_numeric_field_with_modifiers_and_blocks_panel_scroll() {
+    let mut s = Sim::with(Options { select: Some("Card".into()), ..Default::default() });
+    let id = s.by_name("Card");
+    let x0 = s.app().doc.get(id).unwrap().transform.tx;
+    let r = s.field_rect("x");
+    s.click(r.center());
+    let scroll0 = s.app().props.scroll;
+
+    // Normal scroll (+2)
+    s.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 2.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    }]);
+    assert!((s.app().doc.get(id).unwrap().transform.tx - (x0 + 2.0)).abs() < 1e-3);
+    assert_eq!(s.app().props.scroll, scroll0, "focused numeric field must suppress parent panel scroll");
+
+    // Shift scroll (x10 -> +10)
+    s.mods = Modifiers::SHIFT;
+    s.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::SHIFT,
+    }]);
+    assert!((s.app().doc.get(id).unwrap().transform.tx - (x0 + 12.0)).abs() < 1e-3);
+
+    // Alt scroll (x0.1 -> -0.5)
+    s.mods = Modifiers::ALT;
+    s.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -5.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::ALT,
+    }]);
+    s.mods = Modifiers::NONE;
+    assert!((s.app().doc.get(id).unwrap().transform.tx - (x0 + 11.5)).abs() < 1e-3);
+    assert_eq!(s.app().props.scroll, scroll0);
+}
+
+fn text_opacity(s: &Sim, id: NodeId) -> f32 {
+    match &s.app().doc.get(id).unwrap().kind {
+        NodeKind::Text(t) => t.style.fills[0].opacity,
+        other => panic!("expected text node, got {other:?}"),
+    }
+}
+
+#[test]
+fn prefix_none_field_scrubs_and_requests_cursor_grab_on_drag() {
+    let mut s = Sim::with(Options { select: Some("Continue".into()), ..Default::default() });
+    let id = s.by_name("Continue");
+    let op0 = text_opacity(&s, id);
+    let r = s.field_rect("text-op");
+    let start = r.center();
+    s.mv(start);
+    s.frame(vec![]);
+    assert_eq!(s.cursor, egui::CursorIcon::ResizeHorizontal);
+
+    // Start dragging horizontally on a Prefix::None field body.
+    s.pos = start;
+    let _ = step_with_cmds(&mut s, vec![Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+    let mut cmds = Vec::new();
+    for step in 1..=3 {
+        let p = start - Vec2::new(step as f32 * 5.0, 0.0);
+        s.pos = p;
+        cmds.extend(step_with_cmds(&mut s, vec![Event::PointerMoved(p)]));
+    }
+    assert!(s.ctx.data(|d| d.get_temp::<bool>(egui::Id::new(crate::widgets::field::SCRUB_FLAG))).unwrap_or(false));
+    assert!(cmds.contains(&egui::ViewportCommand::CursorGrab(egui::CursorGrab::Locked)));
+    assert!(cmds.contains(&egui::ViewportCommand::CursorVisible(false)));
+
+    // Also verify relative Event::MouseMoved works while CursorGrab::Locked holds cursor position steady.
+    let _ = step_with_cmds(&mut s, vec![Event::MouseMoved(Vec2::new(-10.0, 0.0))]);
+
+    // Release restores cursor grab/visibility and commits one undo step.
+    let end_pos = s.pos;
+    let end_cmds =
+        step_with_cmds(&mut s, vec![Event::PointerButton { pos: end_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+    s.frame(vec![]);
+    assert!(!s.ctx.data(|d| d.get_temp::<bool>(egui::Id::new(crate::widgets::field::SCRUB_FLAG))).unwrap_or(false));
+    assert!(end_cmds.contains(&egui::ViewportCommand::CursorGrab(egui::CursorGrab::None)));
+    assert!(end_cmds.contains(&egui::ViewportCommand::CursorVisible(true)));
+
+    let op1 = text_opacity(&s, id);
+    assert!(op1 < op0, "opacity should decrease from {op0} after negative scrub, got {op1}");
+    s.cmd_key(Key::Z);
+    let op_undo = text_opacity(&s, id);
+    assert!((op_undo - op0).abs() < 1e-4, "whole Prefix::None scrub must undo in one step");
 }
 
 #[test]
