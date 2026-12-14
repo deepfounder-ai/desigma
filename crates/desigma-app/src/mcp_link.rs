@@ -26,7 +26,7 @@ pub fn claude_desktop_config() -> PathBuf {
     dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("Claude").join("claude_desktop_config.json")
 }
 
-fn workspace_dir(app: &App) -> PathBuf {
+pub(crate) fn workspace_dir(app: &App) -> PathBuf {
     app.lib.as_ref().map(|l| l.root().to_path_buf()).unwrap_or_else(desigma_library::Library::default_root)
 }
 
