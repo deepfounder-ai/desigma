@@ -20,6 +20,8 @@ pub enum PopKind {
     Stroke,
     /// Type settings of text layers: OpenType features and paragraph settings.
     TextDetails,
+    /// Shared text style editor popover (opened from Styles list or Typography applied style).
+    TextStyleEdit,
 }
 
 #[derive(Clone, Debug)]
@@ -322,6 +324,7 @@ pub(crate) fn popover_ui(app: &mut App, ui: &mut Ui, region: Rect) {
         }
         PopKind::Stroke => super::stroke::popover_ui(app, ui, region, &st),
         PopKind::TextDetails => super::typography::details_popover(app, ui, region, &st),
+        PopKind::TextStyleEdit => super::typography::style_edit_popover(app, ui, region, &st),
     }
 }
 

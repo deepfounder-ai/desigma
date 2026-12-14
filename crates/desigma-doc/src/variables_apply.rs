@@ -4,9 +4,9 @@
 //!
 //! Binding keys follow Figma's `boundVariables`: `fills/N`, `strokes/N`,
 //! `width`, `height`, `topLeftRadius`..., `itemSpacing`, `counterAxisSpacing`,
-//! `paddingLeft`..., `opacity`, `visible`, `characters`, `fontSize`,
-//! `fontWeight`, `lineHeight`, `letterSpacing`, `strokeWeight` (and the
-//! per-side `strokeTopWeight`...). Opacity variables hold percent (0..=100),
+//! `paddingLeft`..., `opacity`, `visible`, `characters`, `fontFamily`,
+//! `fontSize`, `fontWeight`, `lineHeight`, `letterSpacing`, `strokeWeight`
+//! (and the per-side `strokeTopWeight`...). Opacity variables hold percent (0..=100),
 //! as in Figma; line height is in pixels.
 
 use crate::*;
@@ -20,7 +20,7 @@ pub fn property_kind(key: &str) -> Option<VariableKind> {
         | "paddingLeft" | "paddingRight" | "paddingTop" | "paddingBottom" | "opacity" | "fontSize" | "fontWeight" | "lineHeight" | "letterSpacing"
         | "strokeWeight" | "strokeTopWeight" | "strokeRightWeight" | "strokeBottomWeight" | "strokeLeftWeight" => VariableKind::Number,
         "visible" => VariableKind::Boolean,
-        "characters" => VariableKind::String,
+        "characters" | "fontFamily" => VariableKind::String,
         _ => return None,
     })
 }
@@ -48,6 +48,7 @@ pub fn scope_allows(scopes: &[String], key: &str, kind: &NodeKind) -> bool {
         "opacity" => has(&["OPACITY"]),
         "strokeWeight" | "strokeTopWeight" | "strokeRightWeight" | "strokeBottomWeight" | "strokeLeftWeight" => has(&["STROKE_FLOAT"]),
         "fontSize" => has(&["FONT_SIZE"]),
+        "fontFamily" => has(&["FONT_FAMILY"]),
         "fontWeight" => has(&["FONT_WEIGHT"]),
         "lineHeight" => has(&["LINE_HEIGHT"]),
         "letterSpacing" => has(&["LETTER_SPACING"]),
@@ -67,7 +68,7 @@ pub fn bindable_keys(kind: &NodeKind) -> Vec<&'static str> {
         v.extend(["itemSpacing", "counterAxisSpacing", "paddingLeft", "paddingRight", "paddingTop", "paddingBottom"]);
     }
     if matches!(kind, NodeKind::Text(_)) {
-        v.extend(["characters", "fontSize", "fontWeight", "lineHeight", "letterSpacing"]);
+        v.extend(["characters", "fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing"]);
     }
     v
 }
@@ -122,6 +123,17 @@ pub fn set_bound_property(n: &mut Node, key: &str, value: &VariableValue) {
         if let (VariableValue::String(s), NodeKind::Text(t)) = (value, &mut n.kind) {
             t.content = s.clone();
             t.runs.clear();
+        }
+        return;
+    }
+    if key == "fontFamily" {
+        if let (VariableValue::String(s), NodeKind::Text(t)) = (value, &mut n.kind) {
+            if !s.is_empty() {
+                t.style.font_family = s.clone();
+                for r in &mut t.runs {
+                    r.style.font_family = s.clone();
+                }
+            }
         }
         return;
     }
@@ -341,6 +353,7 @@ mod tests {
     fn kinds_and_scopes() {
         assert_eq!(property_kind("fills/2"), Some(VariableKind::Color));
         assert_eq!(property_kind("paddingTop"), Some(VariableKind::Number));
+        assert_eq!(property_kind("fontFamily"), Some(VariableKind::String));
         assert_eq!(property_kind("nope"), None);
         let frame = NodeKind::Frame(FrameProps::default());
         let text = NodeKind::Text(TextProps {
@@ -358,5 +371,39 @@ mod tests {
         assert!(!scope_allows(&["FRAME_FILL".into()], "fills/0", &text));
         assert!(scope_allows(&["TEXT_FILL".into()], "fills/0", &text));
         assert!(scope_allows(&["ALL_FILLS".into()], "fills/0", &text));
+        assert!(scope_allows(&["FONT_FAMILY".into()], "fontFamily", &text));
+        assert!(!scope_allows(&["TEXT_CONTENT".into()], "fontFamily", &text));
+        assert!(bindable_keys(&text).contains(&"fontFamily"));
+        assert!(!bindable_keys(&frame).contains(&"fontFamily"));
+    }
+
+    #[test]
+    fn font_family_binding_resolves_style_and_runs() {
+        let (mut d, _, frame, text) = setup();
+        d.variables
+            .insert("ff".into(), var("ff", VariableKind::String, VariableValue::String("Roboto".into()), VariableValue::String("JetBrains Mono".into())));
+        let tx = d.get_mut(text).unwrap();
+        tx.variables.bindings.clear();
+        tx.variables.bindings.insert("fontFamily".into(), "ff".into());
+        if let NodeKind::Text(tp) = &mut tx.kind {
+            tp.runs.push(TextRun { start: 0, end: 2, style: TextStyle::default() });
+        }
+
+        let t = resolved_node(&d, text).unwrap();
+        let NodeKind::Text(tp) = &t.kind else { panic!() };
+        assert_eq!(tp.style.font_family, "Roboto");
+        assert_eq!(tp.runs[0].style.font_family, "Roboto");
+
+        d.get_mut(frame).unwrap().variables.modes.insert("c".into(), "dark".into());
+        let t_dark = resolved_node(&d, text).unwrap();
+        let NodeKind::Text(tp_dark) = &t_dark.kind else { panic!() };
+        assert_eq!(tp_dark.style.font_family, "JetBrains Mono");
+        assert_eq!(tp_dark.runs[0].style.font_family, "JetBrains Mono");
+
+        // Empty string does not clobber existing font_family
+        let mut node = d.get(text).unwrap().clone();
+        set_bound_property(&mut node, "fontFamily", &VariableValue::String(String::new()));
+        let NodeKind::Text(tp_empty) = &node.kind else { panic!() };
+        assert_eq!(tp_empty.style.font_family, "Inter");
     }
 }
