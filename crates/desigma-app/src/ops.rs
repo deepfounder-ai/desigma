@@ -161,9 +161,18 @@ impl App {
     pub fn scrub_sync(&mut self, ctx: &egui::Context) {
         let id = egui::Id::new(crate::widgets::field::SCRUB_FLAG);
         let mut active = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-        if active && !ctx.input(|i| i.pointer.any_down()) {
-            active = false;
-            ctx.data_mut(|d| d.insert_temp(id, false));
+        let pointer_down = ctx.input(|i| i.pointer.any_down());
+        let wheel_active = crate::widgets::field::wheel_scrub_active(ctx, self.now);
+        if !pointer_down {
+            crate::widgets::field::release_scrub_cursor(ctx);
+        }
+        if !(pointer_down || wheel_active) {
+            if active {
+                active = false;
+                ctx.data_mut(|d| d.insert_temp(id, false));
+            }
+        } else if wheel_active {
+            ctx.request_repaint_after(std::time::Duration::from_millis(2000));
         }
         match (active, self.scrub.is_some()) {
             (true, false) => self.scrub = Some(self.doc.nodes.clone()),
