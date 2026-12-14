@@ -24,8 +24,8 @@ impl Canvas {
         self.presenter.set_source(dev, &out.view);
     }
 
-    /// How the last prepared frame maps onto the viewport (identity unless a zoom gesture
-    /// shows a previous frame scaled).
+    /// How the last prepared frame maps onto the viewport (identity unless a zoom or pan
+    /// gesture shows a previous frame scaled or shifted).
     pub fn set_view(&self, queue: &wgpu::Queue, view: PresentView) {
         self.presenter.set_view(queue, view);
     }
