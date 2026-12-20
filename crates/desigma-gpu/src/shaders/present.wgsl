@@ -1,5 +1,5 @@
 // Draws the rendered page texture into the viewport it is called with: 1:1 normally, scaled and
-// shifted (bilinear) while a zoom gesture shows the previous frame.
+// shifted (bilinear) while a zoom or pan gesture shows a previous or padded frame.
 
 @group(0) @binding(0) var tex: texture_2d<f32>;
 
