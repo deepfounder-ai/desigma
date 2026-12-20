@@ -1,0 +1,321 @@
+//! The AI panel in the left sidebar: the conversation log above, the brief composer below.
+
+use super::{Backend, Entry, Menu, Reply, Status};
+use crate::app::App;
+use crate::comments::ui::{button, submit_keys, text_box};
+use crate::panels::{clipped, scrollbar, wheel_scroll};
+use crate::theme;
+use crate::widgets;
+use crate::widgets::menu::{popup_menu, MenuItem, MenuResult};
+use egui::{Align2, Color32, Id, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
+
+const PAD: f32 = 12.0;
+const ROW: f32 = 28.0;
+const GAP: f32 = 6.0;
+const HEAD: f32 = 56.0;
+const STEP_ROW: f32 = 18.0;
+/// Steps listed under a reply; earlier ones are counted.
+const STEPS_SHOWN: usize = 6;
+const OK: Color32 = Color32::from_rgb(0x14, 0xAE, 0x5C);
+
+pub fn show(app: &mut App, ui: &mut Ui, area: Rect) {
+    let p = ui.painter().clone();
+
+    header(app, ui, area);
+    widgets::hline(&p, area.left(), area.right(), area.top() + HEAD - 1.0, theme::BORDER);
+
+    // ---- composer pinned to the bottom, log fills the rest
+    let w = area.width() - PAD * 2.0;
+    let text_h = prompt_height(&p, &app.ai_panel.prompt, w);
+    let missing = missing_note(app).map(|n| p.layout(n, theme::font_small(), theme::DANGER, w).size().y + GAP).unwrap_or(0.0);
+    let comp_h = PAD + text_h + GAP + ROW + GAP + missing + 2.0 + 32.0 + PAD;
+    let comp = Rect::from_min_max(Pos2::new(area.left(), (area.bottom() - comp_h).max(area.top() + HEAD + 80.0)), area.max);
+    let log_rect = Rect::from_min_max(Pos2::new(area.left(), area.top() + HEAD), Pos2::new(area.right(), comp.top()));
+    log(app, ui, log_rect);
+    widgets::hline(&p, area.left(), area.right(), comp.top(), theme::BORDER);
+    composer(app, ui, comp, text_h);
+    menus(app, ui);
+
+    if app.ai_panel.running() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+    }
+}
+
+/// The panel's title and the live-editing state.
+fn header(app: &mut App, ui: &mut Ui, area: Rect) {
+    let p = ui.painter();
+    let x0 = area.left() + theme::PANEL_PADDING_X;
+    p.text(Pos2::new(x0, area.top() + 8.0 + theme::PANEL_ACTION_BUTTON / 2.0), Align2::LEFT_CENTER, "AI", theme::font_body_strong(), theme::TEXT);
+    let live = if app.ai_panel.running() {
+        "Building in this file\u{2026}"
+    } else if app.bridge.bridge.is_some() {
+        "Live editing on"
+    } else {
+        "Live editing turns on when you send a brief"
+    };
+    let line = widgets::elide(p, live, &theme::font_small(), area.width() - theme::PANEL_PADDING_X * 2.0);
+    p.text(Pos2::new(x0, area.top() + 44.0), Align2::LEFT_CENTER, line, theme::font_small(), theme::TEXT_TERTIARY);
+}
+
+fn prompt_height(p: &Painter, text: &str, w: f32) -> f32 {
+    let g = p.layout(if text.is_empty() { " ".into() } else { text.to_string() }, theme::font_body(), theme::TEXT, (w - 20.0).max(10.0));
+    (g.size().y + 20.0).clamp(64.0, 160.0)
+}
+
+/// What to say when the selected agent is not installed.
+fn missing_note(app: &App) -> Option<String> {
+    let b = app.ai_panel.backend;
+    (!app.ai_panel.agent_ready()).then(|| format!("{} is not installed. {}", b.label(), b.install_hint()))
+}
+
+// ---------- log ----------
+
+fn log(app: &mut App, ui: &mut Ui, rect: Rect) {
+    let max = (app.ai_panel.log_h - rect.height()).max(0.0);
+    if app.ai_panel.stick_bottom {
+        app.ai_panel.scroll = max;
+    }
+    let before = app.ai_panel.scroll;
+    wheel_scroll(ui, rect, &mut app.ai_panel.scroll, app.ai_panel.log_h);
+    if app.ai_panel.scroll < before - 0.5 {
+        app.ai_panel.stick_bottom = false;
+    } else if app.ai_panel.scroll >= max - 1.0 && app.ai_panel.log_h > rect.height() {
+        app.ai_panel.stick_bottom = true;
+    }
+    let scroll = app.ai_panel.scroll;
+    let now = app.now;
+    let x = rect.left() + PAD;
+    let w = rect.width() - PAD * 2.0;
+    let entries = &app.ai_panel.entries;
+    let content_h = clipped(ui, rect, |ui| {
+        let p = ui.painter().clone();
+        let mut y = rect.top() + PAD - scroll;
+        if entries.is_empty() {
+            let intro = "Describe a screen, page or component. An agent builds it in this file as editable layers, and you can keep asking for changes.";
+            let g = p.layout(intro.into(), theme::font_body(), theme::TEXT_SECONDARY, w);
+            let gh = g.size().y;
+            p.galley(Pos2::new(x, y), g, theme::TEXT_SECONDARY);
+            y += gh;
+        } else {
+            for e in entries {
+                y = match e {
+                    Entry::Brief { text, opts } => brief(&p, text, opts, x, y, w),
+                    Entry::Reply(r) => reply(&p, r, x, y, w, now),
+                } + 12.0;
+            }
+        }
+        y + scroll - rect.top()
+    });
+    app.ai_panel.log_h = content_h;
+    scrollbar(ui, rect, app.ai_panel.scroll, content_h);
+}
+
+fn brief(p: &Painter, text: &str, opts: &str, x: f32, y: f32, w: f32) -> f32 {
+    let g = p.layout(text.to_string(), theme::font_body(), theme::TEXT, w - 20.0);
+    let og = (!opts.is_empty()).then(|| p.layout(opts.to_string(), theme::font_small(), theme::TEXT_SECONDARY, w - 20.0));
+    let gh = g.size().y;
+    let h = 16.0 + gh + og.as_ref().map(|g| g.size().y + 4.0).unwrap_or(0.0);
+    p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)), theme::cr(8), theme::BG_SELECTED);
+    p.galley(Pos2::new(x + 10.0, y + 8.0), g, theme::TEXT);
+    if let Some(og) = og {
+        p.galley(Pos2::new(x + 10.0, y + 12.0 + gh), og, theme::TEXT_SECONDARY);
+    }
+    y + h
+}
+
+fn reply(p: &Painter, r: &Reply, x: f32, mut y: f32, w: f32, now: f64) -> f32 {
+    let cy = y + 10.0;
+    let dot = Pos2::new(x + 5.0, cy);
+    match r.status {
+        Status::Running => spinner(p, dot, now),
+        Status::Done => {
+            p.circle_filled(dot, 4.0, OK);
+        }
+        Status::Failed | Status::Stopped => {
+            p.circle_filled(dot, 4.0, theme::DANGER);
+        }
+    }
+    let label = match r.status {
+        Status::Running => "Designing\u{2026}",
+        Status::Done => "Done",
+        Status::Stopped => "Stopped",
+        Status::Failed => "Didn't finish",
+    };
+    p.text(Pos2::new(x + 16.0, cy), Align2::LEFT_CENTER, label, theme::font_body_strong(), theme::TEXT);
+    let secs = r.seconds.unwrap_or(now - r.started).max(0.0);
+    let n = r.steps.len();
+    let time = if secs < 60.0 { format!("{}s", secs as u64) } else { format!("{}m {}s", secs as u64 / 60, secs as u64 % 60) };
+    let steps_time = if n > 0 { format!("{n} step{} \u{b7} {time}", if n == 1 { "" } else { "s" }) } else { time };
+    let meta = match &r.model {
+        Some(m) if !m.is_empty() => format!("{m} \u{b7} {steps_time}"),
+        _ => steps_time,
+    };
+    let label_w = widgets::text_width(p, label, &theme::font_body_strong()) + 28.0;
+    let meta = widgets::elide(p, &meta, &theme::font_small(), (w - label_w).max(40.0));
+    p.text(Pos2::new(x + w, cy), Align2::RIGHT_CENTER, meta, theme::font_small(), theme::TEXT_TERTIARY);
+    y += 24.0;
+    if let Some(note) = &r.note {
+        let g = p.layout(note.clone(), theme::font_small(), theme::TEXT_SECONDARY, w - 16.0);
+        let gh = g.size().y;
+        p.galley(Pos2::new(x + 16.0, y), g, theme::TEXT_SECONDARY);
+        y += gh + 6.0;
+    }
+
+    let shown = n.min(STEPS_SHOWN);
+    if n > shown {
+        p.text(Pos2::new(x + 16.0, y + STEP_ROW / 2.0), Align2::LEFT_CENTER, format!("{} earlier steps", n - shown), theme::font_small(), theme::TEXT_TERTIARY);
+        y += STEP_ROW;
+    }
+    for s in &r.steps[n - shown..] {
+        let cy = y + STEP_ROW / 2.0;
+        let col = match s.ok {
+            Some(true) => OK,
+            Some(false) => theme::DANGER,
+            None => theme::TEXT_TERTIARY,
+        };
+        p.circle_filled(Pos2::new(x + 5.0, cy), 2.5, col);
+        let verb_font = theme::font_small_strong();
+        let vw = widgets::text_width(p, &s.verb, &verb_font);
+        p.text(Pos2::new(x + 16.0, cy), Align2::LEFT_CENTER, &s.verb, verb_font, theme::TEXT);
+        let detail = widgets::elide(p, &s.detail, &theme::font_small(), (w - 16.0 - vw - 6.0).max(0.0));
+        p.text(Pos2::new(x + 16.0 + vw + 6.0, cy), Align2::LEFT_CENTER, detail, theme::font_small(), theme::TEXT_SECONDARY);
+        y += STEP_ROW;
+    }
+    if !r.text.is_empty() {
+        y += 6.0;
+        let g = p.layout(r.text.clone(), theme::font_body(), theme::TEXT, w);
+        let gh = g.size().y;
+        p.galley(Pos2::new(x, y), g, theme::TEXT);
+        y += gh;
+    }
+    if let Some(err) = &r.error {
+        y += 6.0;
+        let g = p.layout(err.clone(), theme::font_small(), theme::DANGER, w);
+        let gh = g.size().y;
+        p.galley(Pos2::new(x, y), g, theme::DANGER);
+        y += gh;
+    }
+    y
+}
+
+fn spinner(p: &Painter, c: Pos2, t: f64) {
+    p.circle_stroke(c, 5.0, Stroke::new(1.5, theme::BORDER));
+    let start = (t * 6.0 % std::f64::consts::TAU) as f32;
+    let pts: Vec<Pos2> = (0..=12).map(|i| start + i as f32 * (std::f32::consts::PI * 0.6 / 12.0)).map(|a| c + Vec2::new(a.cos(), a.sin()) * 5.0).collect();
+    p.add(Shape::line(pts, Stroke::new(1.5, theme::BG_BRAND)));
+}
+
+// ---------- composer ----------
+
+fn composer(app: &mut App, ui: &mut Ui, rect: Rect, text_h: f32) {
+    let x = rect.left() + PAD;
+    let w = rect.width() - PAD * 2.0;
+    let mut y = rect.top() + PAD;
+    let mut submit = false;
+
+    let tr = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, text_h));
+    let id = Id::new("ai-prompt");
+    let focus = std::mem::take(&mut app.ai_panel.focus_prompt);
+    text_box(ui, tr, id, &mut app.ai_panel.prompt, "Describe what to design\u{2026}", focus);
+    widgets::record(ui, "ai-prompt", tr);
+    if ui.memory(|m| m.has_focus(id)) {
+        let (send, esc) = submit_keys(ui.ctx());
+        submit |= send;
+        if esc {
+            ui.memory_mut(|m| m.surrender_focus(id));
+        }
+    }
+    y += text_h + GAP;
+
+    let bw = ((w - GAP) * 0.56).round();
+    let br = Rect::from_min_size(Pos2::new(x, y), Vec2::new(bw, ROW));
+    if select(ui, br, "backend", app.ai_panel.backend.label(), is_open(app, Menu::Backend)).clicked() {
+        toggle(app, Menu::Backend, br);
+    }
+    let mr = Rect::from_min_size(Pos2::new(br.right() + GAP, y), Vec2::new(w - bw - GAP, ROW));
+    let (model, _) = app.ai_panel.model_choice();
+    if select(ui, mr, "model", &model, is_open(app, Menu::Model)).clicked() {
+        toggle(app, Menu::Model, mr);
+    }
+    y += ROW + GAP;
+
+    // A missing agent says so, with how to install it, and Design waits for it.
+    let ready = app.ai_panel.agent_ready();
+    if let Some(note) = missing_note(app) {
+        let g = ui.painter().layout(note, theme::font_small(), theme::DANGER, w);
+        let gh = g.size().y;
+        ui.painter().galley(Pos2::new(x, y), g, theme::DANGER);
+        y += gh + GAP;
+    }
+    y += 2.0;
+
+    let ar = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, 32.0));
+    if app.ai_panel.running() {
+        ui.painter().rect_stroke(ar, theme::cr(theme::RADIUS_MEDIUM), Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
+        if button(ui, ar, "ai-stop", "Stop", false, true).clicked() {
+            app.ai_panel_stop();
+        }
+    } else {
+        let enabled = ready && !app.ai_panel.prompt.trim().is_empty();
+        if button(ui, ar, "ai-send", "Design", true, enabled).on_hover_text("Ctrl+Enter").clicked() {
+            submit = true;
+        }
+    }
+    widgets::record(ui, "ai-send", ar);
+    if submit && ready {
+        let ctx = ui.ctx().clone();
+        app.ai_panel_submit(&ctx);
+    }
+}
+
+/// A dropdown field: the value and a chevron.
+fn select(ui: &mut Ui, rect: Rect, key: &str, value: &str, open: bool) -> egui::Response {
+    let resp = ui.interact(rect, ui.id().with(("ai-select", key)), Sense::click());
+    let p = ui.painter();
+    if open || resp.hovered() {
+        p.rect_filled(rect, theme::cr(theme::RADIUS_MEDIUM), theme::BG_HOVER);
+    }
+    let edge = if open { theme::BORDER_SELECTED } else { theme::BORDER };
+    p.rect_stroke(rect, theme::cr(theme::RADIUS_MEDIUM), Stroke::new(1.0, edge), StrokeKind::Inside);
+    let tx = rect.left() + 8.0;
+    let shown = widgets::elide(p, value, &theme::font_body(), (rect.right() - 22.0 - tx).max(0.0));
+    p.text(Pos2::new(tx, rect.center().y), Align2::LEFT_CENTER, shown, theme::font_body(), theme::TEXT);
+    crate::icons::paint(p, crate::icons::Icon::ChevronDown, Pos2::new(rect.right() - 12.0, rect.center().y), 12.0, theme::ICON_SECONDARY);
+    resp
+}
+
+fn is_open(app: &App, menu: Menu) -> bool {
+    app.ai_panel.menu.is_some_and(|(m, _)| m == menu)
+}
+
+fn toggle(app: &mut App, menu: Menu, anchor: Rect) {
+    app.ai_panel.menu = if is_open(app, menu) { None } else { Some((menu, anchor)) };
+}
+
+fn menus(app: &mut App, ui: &mut Ui) {
+    let Some((menu, anchor)) = app.ai_panel.menu else { return };
+    let backend = app.ai_panel.backend.index();
+    let (labels, current): (Vec<String>, usize) = match menu {
+        Menu::Backend => {
+            (Backend::ALL.iter().map(|b| if b.installed() { b.label().to_string() } else { format!("{} (not installed)", b.label()) }).collect(), backend)
+        }
+        Menu::Model => {
+            let models = app.ai_panel.models();
+            let current = app.ai_panel.model[backend].min(models.len() - 1);
+            (models.into_iter().map(|(label, _)| label).collect(), current)
+        }
+    };
+    let items: Vec<MenuItem> = labels.into_iter().enumerate().map(|(i, l)| MenuItem::new(l).checked(i == current)).collect();
+    let pos = anchor.left_bottom() + Vec2::new(0.0, 4.0);
+    match popup_menu(ui.ctx(), Id::new(("ai-menu", menu as u8)), pos, anchor.width(), &items, Some(anchor)) {
+        MenuResult::Picked(i) => {
+            match menu {
+                Menu::Backend => app.ai_panel.backend = Backend::ALL[i],
+                Menu::Model => app.ai_panel.model[backend] = i,
+            }
+            app.ai_panel.menu = None;
+        }
+        MenuResult::Closed => app.ai_panel.menu = None,
+        MenuResult::Open => {}
+    }
+}
