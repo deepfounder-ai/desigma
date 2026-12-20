@@ -45,10 +45,10 @@ pub fn scrollbar(ui: &Ui, rect: Rect, scroll: f32, content_h: f32) {
     ui.painter().rect_filled(r, theme::cr(2), theme::TEXT_TERTIARY);
 }
 
-/// Applies wheel scrolling when the pointer is over `rect`.
+/// Applies wheel scrolling when the pointer is over `rect`, unless a numeric field has active focus.
 pub fn wheel_scroll(ui: &Ui, rect: Rect, scroll: &mut f32, content_h: f32) {
     let max_scroll = (content_h - rect.height()).max(0.0);
-    if ui.rect_contains_pointer(rect) {
+    if ui.rect_contains_pointer(rect) && !crate::widgets::field::any_num_focused(ui.ctx()) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         *scroll -= dy;
     }

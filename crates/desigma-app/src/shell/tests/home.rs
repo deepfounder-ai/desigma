@@ -311,6 +311,45 @@ fn autosave_runs_after_the_idle_delay_and_ctrl_s_saves_at_once() {
 }
 
 #[test]
+fn wheel_scrub_pauses_autosave_for_2000ms_window_and_flushes_afterward() {
+    let (mut s, _d) = home_sim();
+    open(&mut s, "Welcome");
+    // Draw a rectangle so it is selected and let initial autosave settle.
+    s.key(Key::R);
+    s.mods = Modifiers::COMMAND;
+    s.drag(s.screen(300.0, 800.0), s.screen(380.0, 860.0));
+    s.mods = Modifiers::NONE;
+    wait(&mut s, 2.0);
+    assert_eq!(s.app().autosave.saves, 1);
+
+    let r = s.field_rect("x");
+    s.click(r.center());
+    let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, 1.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE };
+    s.frame(vec![wheel.clone()]);
+    assert!(crate::widgets::field::wheel_scrub_active(&s.ctx, s.app().now));
+
+    // Inside the 2000ms window, scrub stays active and autosave stays paused.
+    wait(&mut s, 1.2);
+    assert!(crate::widgets::field::wheel_scrub_active(&s.ctx, s.app().now));
+    assert!(s.app().scrub.is_some(), "wheel scrub session should stay open during the 2000ms window");
+    assert_eq!(s.app().autosave.saves, 1);
+
+    // Another wheel notch slides the 2000ms deadline forward.
+    s.frame(vec![wheel]);
+    wait(&mut s, 1.2);
+    assert!(crate::widgets::field::wheel_scrub_active(&s.ctx, s.app().now));
+    assert!(s.app().scrub.is_some());
+    assert_eq!(s.app().autosave.saves, 1);
+
+    // After 2000ms of calm + idle delay, scrub flushes and autosave writes.
+    wait(&mut s, 3.8);
+    assert!(!crate::widgets::field::wheel_scrub_active(&s.ctx, s.app().now));
+    assert!(s.app().scrub.is_none(), "scrub session should flush after 2000ms of calm");
+    assert_eq!(s.app().autosave.saves, 2);
+    assert!(!s.app().autosave.pending());
+}
+
+#[test]
 fn unchanged_documents_are_never_rewritten_by_autosave() {
     let (mut s, _d) = home_sim();
     open(&mut s, "Welcome");
