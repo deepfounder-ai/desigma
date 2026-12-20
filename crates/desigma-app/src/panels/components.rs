@@ -358,7 +358,8 @@ fn variant_editor(app: &mut App, ui: &mut Ui, pane: &mut Pane) {
     }
     for (name, value) in &mut edit.values {
         let label = pane.rect(theme::SECTION_CONTENT_X, 0.0, 100.0, theme::FIELD_HEIGHT);
-        ui.painter().text(Pos2::new(label.left(), label.center().y), Align2::LEFT_CENTER, name.as_str(), theme::font_body(), theme::TEXT_SECONDARY);
+        let shown = widgets::elide(ui.painter(), name, &theme::font_body(), label.width());
+        ui.painter().text(Pos2::new(label.left(), label.center().y), Align2::LEFT_CENTER, shown, theme::font_body(), theme::TEXT_SECONDARY);
         let field_rect = pane.rect(theme::FIELD_COL_X[1], 0.0, theme::FIELD_WIDTH_HALF, theme::FIELD_HEIGHT);
         if let Some(next) = field::text_input(ui, field_rect, ("variant-value", &*name), value) {
             *value = next;

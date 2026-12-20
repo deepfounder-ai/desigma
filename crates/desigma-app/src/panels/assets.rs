@@ -608,10 +608,11 @@ fn drag(app: &mut App, ui: &mut Ui) {
             p.rect_stroke(r, 0.0, Stroke::new(1.0, theme::CANVAS_COMPONENT), StrokeKind::Inside);
         } else {
             let font = theme::font_body();
+            let name = widgets::bidi::display(&name);
             let w = widgets::text_width(&p, &name, &font) + 24.0;
             let r = Rect::from_min_size(pos + Vec2::new(12.0, 12.0), Vec2::new(w, 24.0));
             p.rect_filled(r, theme::cr(theme::RADIUS_MEDIUM), theme::BG_MENU);
-            p.text(r.center(), Align2::CENTER_CENTER, &name, font, Color32::WHITE);
+            p.text(r.center(), Align2::CENTER_CENTER, &*name, font, Color32::WHITE);
         }
     }
     if released {
