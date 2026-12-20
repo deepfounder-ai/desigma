@@ -171,23 +171,37 @@ fn boxes_from_glyphs(text: &str, glyphs: &[(f32, f32, char)]) -> Vec<GraphemeBox
     // A grapheme without a glyph of its own (inside a ligature) shares the glyph of the grapheme
     // before it in the text: on its left in left-to-right text, on its right in right-to-left text.
     let mut owner: Vec<Option<usize>> = (0..vis.len()).map(|j| span[j].map(|_| j)).collect();
-    for j in 0..vis.len() {
-        if owner[j].is_some() || hidden[j] {
-            continue;
-        }
-        let left = (0..j).rev().find(|&i| span[i].is_some());
-        let right = (j + 1..vis.len()).find(|&i| span[i].is_some());
-        owner[j] = if vis[j].1 { right.or(left) } else { left.or(right) };
+    // The nearest grapheme with a glyph on the right of each; the one on the left is tracked below.
+    let mut on_right = vec![None; vis.len()];
+    let mut near = None;
+    for j in (0..vis.len()).rev() {
+        on_right[j] = near;
+        near = span[j].map(|_| j).or(near);
     }
+    let mut left = None;
+    for j in 0..vis.len() {
+        if span[j].is_some() {
+            left = Some(j);
+        } else if !hidden[j] {
+            owner[j] = if vis[j].1 { on_right[j].or(left) } else { left.or(on_right[j]) };
+        }
+    }
+    // How many graphemes share each glyph. This runs every frame while a field has focus, so it
+    // has to stay linear in the length of the text.
+    let mut sharing = vec![0usize; vis.len()];
+    for o in owner.iter().flatten() {
+        sharing[*o] += 1;
+    }
+    let mut placed = vec![0usize; vis.len()];
     let mut out: Vec<GraphemeBox> = Vec::with_capacity(vis.len());
     let mut x = glyphs.first().map_or(0.0, |g| g.0);
     for (j, (r, rtl)) in vis.iter().enumerate() {
         let (l, rr) = match owner[j] {
             Some(o) => {
                 let (l, rr) = span[o].unwrap_or((x, x));
-                let members: Vec<usize> = (0..vis.len()).filter(|&i| owner[i] == Some(o)).collect();
-                let at = members.iter().position(|&i| i == j).unwrap_or(0) as f32;
-                let part = (rr - l) / members.len() as f32;
+                let at = placed[o] as f32;
+                placed[o] += 1;
+                let part = (rr - l) / sharing[o] as f32;
                 (l + part * at, l + part * (at + 1.0))
             }
             None => (x, x),
@@ -574,7 +588,10 @@ mod tests {
 
     /// The glyphs that advance, as (left, right), from left to right.
     fn glyph_edges(g: &Galley) -> Vec<(f32, f32)> {
-        g.rows.iter().flat_map(|r| r.row.glyphs.iter().filter(|gl| gl.advance_width > 0.0).map(move |gl| (r.pos.x + gl.pos.x, r.pos.x + gl.pos.x + gl.advance_width))).collect()
+        g.rows
+            .iter()
+            .flat_map(|r| r.row.glyphs.iter().filter(|gl| gl.advance_width > 0.0).map(move |gl| (r.pos.x + gl.pos.x, r.pos.x + gl.pos.x + gl.advance_width)))
+            .collect()
     }
 
     /// Glyphs sit on whole pixels, so their edges and advances differ by a fraction of one.
@@ -617,6 +634,14 @@ mod tests {
         assert_eq!(starts(&boxes_from_glyphs("fix", &[(0.0, 8.0, 'f'), (8.0, 6.0, 'x')])), [(0, 0.0, 4.0), (1, 4.0, 8.0), (2, 8.0, 14.0)]);
         // A grapheme drawn as two glyphs keeps both.
         assert_eq!(starts(&boxes_from_glyphs("ab", &[(0.0, 4.0, 'a'), (4.0, 2.0, 'a'), (6.0, 5.0, 'b')])), [(0, 0.0, 6.0), (1, 6.0, 11.0)]);
+        // in a long text every ligature still shares only its own glyph
+        let n = 1000;
+        let glyphs: Vec<(f32, f32, char)> = (0..n).map(|i| (i as f32 * 10.0, 10.0, 'ل')).collect();
+        let boxes = boxes_from_glyphs(&"لا".repeat(n), &glyphs);
+        assert_eq!(boxes.len(), 2 * n);
+        for (i, b) in boxes.iter().enumerate() {
+            assert_eq!((b.0.start, b.2, b.3), (2 * n - 1 - i, i as f32 * 5.0, (i + 1) as f32 * 5.0));
+        }
     }
 
     #[test]

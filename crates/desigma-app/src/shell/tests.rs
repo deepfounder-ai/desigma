@@ -23,7 +23,8 @@ impl Sim {
     fn with(opts: Options) -> Self {
         let ctx = Context::default();
         let shell = Shell::build(&ctx, opts);
-        let mut s = Sim { ctx, shell, t: 0.0, pos: Pos2::new(700.0, 500.0), mods: Modifiers::NONE, cursor: egui::CursorIcon::Default, shapes: Vec::new(), ime: None };
+        let mut s =
+            Sim { ctx, shell, t: 0.0, pos: Pos2::new(700.0, 500.0), mods: Modifiers::NONE, cursor: egui::CursorIcon::Default, shapes: Vec::new(), ime: None };
         s.frame(vec![]);
         s.frame(vec![]);
         s
