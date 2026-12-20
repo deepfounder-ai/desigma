@@ -60,6 +60,14 @@ pub struct PropsState {
     pub fx_menu: bool,
     /// The paint styles menu (4-dots button) is open: Some(for_stroke).
     pub styles_menu: Option<bool>,
+    /// The Typography styles menu (4-dots button) is open.
+    pub text_styles_menu: bool,
+    /// The applied text style actions menu is open.
+    pub text_style_actions_menu: bool,
+    /// The Styles section "+" menu (when nothing is selected) is open.
+    pub styles_add_menu: bool,
+    /// Style key currently open in `PopKind::TextStyleEdit`.
+    pub editing_text_style: Option<String>,
 }
 
 pub(crate) struct Pane {
@@ -315,7 +323,31 @@ fn page_section(app: &mut App, ui: &mut Ui, pane: &mut Pane) {
 }
 
 fn styles_section(app: &mut App, ui: &mut Ui, pane: &mut Pane) {
-    title(ui, pane, "Styles", Some(Icon::Plus), false);
+    let plus_r = pane.rect(theme::SECTION_TRAILING_X, 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+    if title(ui, pane, "Styles", Some(Icon::Plus), false) {
+        app.props.styles_add_menu = !app.props.styles_add_menu;
+    }
+    if app.props.styles_add_menu {
+        let items = [crate::widgets::menu::MenuItem::new("New text style"), crate::widgets::menu::MenuItem::new("Add HTML text presets")];
+        let pos = Pos2::new(plus_r.right() - 180.0, plus_r.bottom() + 4.0);
+        match crate::widgets::menu::popup_menu(ui.ctx(), egui::Id::new("styles-add-menu"), pos, 180.0, &items, Some(plus_r)) {
+            crate::widgets::menu::MenuResult::Picked(0) => {
+                app.props.styles_add_menu = false;
+                let (_, n) = app.doc.fresh_style_key("Text style");
+                let key = app.create_text_style(&format!("Text style {n}"), TextStyle::default());
+                app.props.editing_text_style = Some(key);
+                app.props.pop = Some(super::effects::PopState { kind: super::effects::PopKind::TextStyleEdit, anchor: plus_r, ids: Vec::new() });
+            }
+            crate::widgets::menu::MenuResult::Picked(1) => {
+                app.props.styles_add_menu = false;
+                app.seed_html_text_presets();
+            }
+            crate::widgets::menu::MenuResult::Picked(_) | crate::widgets::menu::MenuResult::Closed => {
+                app.props.styles_add_menu = false;
+            }
+            crate::widgets::menu::MenuResult::Open => {}
+        }
+    }
     let before = pane.y;
     styles_list(app, ui, pane, &[]);
     if pane.y > before {
@@ -398,21 +430,45 @@ fn styles_list(app: &mut App, ui: &mut Ui, pane: &mut Pane, target: &[NodeId]) {
             }
             if text {
                 let Some(Style::Text(t)) = app.doc.styles.get(&e.key).cloned() else { continue };
+                let editing_this = app.props.pop.as_ref().is_some_and(|p| p.kind == super::effects::PopKind::TextStyleEdit)
+                    && app.props.editing_text_style.as_deref() == Some(e.key.as_str());
+                let show_actions = resp.hovered() || editing_this || ui.rect_contains_pointer(r);
                 ui.painter().text(Pos2::new(r.left() + 10.0 + indent, r.center().y), Align2::LEFT_CENTER, "Ag", theme::font_body_strong(), theme::TEXT);
-                let nm = widgets::elide(ui.painter(), &e.leaf, &theme::font_body(), 110.0 - indent);
+                let nm = widgets::elide(ui.painter(), &e.leaf, &theme::font_body(), if show_actions { 120.0 - indent } else { 110.0 - indent });
                 ui.painter().text(Pos2::new(r.left() + 36.0 + indent, r.center().y), Align2::LEFT_CENTER, nm, theme::font_body(), theme::TEXT);
-                let lh = match t.line_height {
-                    LineHeight::Pixels(p) => fmt_num(p),
-                    LineHeight::Percent(p) => fmt_num(t.font_size * p / 100.0),
-                    LineHeight::Auto => fmt_num(t.font_size),
-                };
-                ui.painter().text(
-                    Pos2::new(r.right() - 10.0, r.center().y),
-                    Align2::RIGHT_CENTER,
-                    format!("{}/{}", fmt_num(t.font_size), lh),
-                    theme::font_body(),
-                    theme::TEXT_TERTIARY,
-                );
+                let mut edit_clicked = false;
+                let mut del_clicked = false;
+                if show_actions {
+                    let edit_r = Rect::from_center_size(Pos2::new(r.right() - 38.0, r.center().y), Vec2::splat(20.0));
+                    let del_r = Rect::from_center_size(Pos2::new(r.right() - 16.0, r.center().y), Vec2::splat(20.0));
+                    edit_clicked = widgets::icon_button(ui, edit_r, ("tstyle-edit", &e.key), Icon::StrokeSettings, editing_this, "Edit style").clicked();
+                    del_clicked = widgets::icon_button(ui, del_r, ("tstyle-del", &e.key), Icon::Trash, false, "Delete style").clicked();
+                } else {
+                    let lh = match t.line_height {
+                        LineHeight::Pixels(p) => fmt_num(p),
+                        LineHeight::Percent(p) => fmt_num(t.font_size * p / 100.0),
+                        LineHeight::Auto => fmt_num(t.font_size),
+                    };
+                    ui.painter().text(
+                        Pos2::new(r.right() - 10.0, r.center().y),
+                        Align2::RIGHT_CENTER,
+                        format!("{}/{}", fmt_num(t.font_size), lh),
+                        theme::font_body(),
+                        theme::TEXT_TERTIARY,
+                    );
+                }
+                if del_clicked {
+                    if editing_this {
+                        app.props.editing_text_style = None;
+                        app.props.pop = None;
+                    }
+                    app.delete_style(&e.key);
+                } else if edit_clicked || (resp.clicked() && target.is_empty()) {
+                    app.props.editing_text_style = Some(e.key.clone());
+                    app.props.pop = Some(super::effects::PopState { kind: super::effects::PopKind::TextStyleEdit, anchor: r, ids: Vec::new() });
+                } else if resp.clicked() && !target.is_empty() {
+                    app.apply_style(target, &e.key);
+                }
             } else {
                 let Some(Style::Fill(paints)) = app.doc.styles.get(&e.key).cloned() else { continue };
                 let c = Pos2::new(r.left() + theme::STYLE_SWATCH_CX + indent, r.center().y);
@@ -420,9 +476,9 @@ fn styles_list(app: &mut App, ui: &mut Ui, pane: &mut Pane, target: &[NodeId]) {
                 widgets::swatch_circle(ui.painter(), c, theme::STYLE_SWATCH / 2.0, &cols);
                 let nm = widgets::elide(ui.painter(), &e.leaf, &theme::font_body(), 130.0 - indent);
                 ui.painter().text(Pos2::new(r.left() + theme::STYLE_LABEL_X + indent, r.center().y), Align2::LEFT_CENTER, nm, theme::font_body(), theme::TEXT);
-            }
-            if resp.clicked() && !target.is_empty() {
-                app.apply_style(target, &e.key);
+                if resp.clicked() && !target.is_empty() {
+                    app.apply_style(target, &e.key);
+                }
             }
             pane.y += theme::STYLE_ROW_H;
         }
