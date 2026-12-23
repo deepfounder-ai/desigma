@@ -65,6 +65,9 @@ pub fn set_contents_hidden(app: &mut App, ids: &[NodeId], hidden: bool) {
 
 /// Opens the in-place rename of section `id`.
 pub fn begin_rename(app: &mut App, id: NodeId) {
+    if !app.can_rename(id) {
+        return;
+    }
     if let Some(n) = app.doc.get(id) {
         app.board.rename = Some((id, n.name.clone()));
     }
@@ -110,7 +113,7 @@ pub fn rename_ui(app: &mut App, ui: &mut Ui, canvas: ERect) {
         app.board.rename = None;
         let name = text.trim().to_string();
         if !name.is_empty() && name != cur_name {
-            app.edit_nodes(&[id], |n| n.name = name.clone());
+            app.rename(id, &name);
         }
     } else {
         app.board.rename = Some((id, text));

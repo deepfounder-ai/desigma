@@ -36,6 +36,9 @@ pub fn overlays(app: &App, ui: &Ui, rect: Rect) {
             continue;
         }
         cursor(&p, at, color_of(*peer), &r.p.name);
+        if !r.p.chat.is_empty() {
+            p.text(at + Vec2::new(12., -6.), Align2::LEFT_BOTTOM, &r.p.chat, theme::font_body_strong(), color_of(*peer));
+        }
     }
 }
 

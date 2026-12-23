@@ -102,6 +102,9 @@ impl Sim {
     fn field_rect(&self, key: &str) -> Rect {
         self.ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(("field-rect", format!("{key:?}"))))).unwrap_or_else(|| panic!("no field {key}"))
     }
+    fn try_rect_of(&self, name: &str) -> Option<Rect> {
+        self.ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(("test-rect", name.to_string()))))
+    }
     fn rect_of(&self, name: &str) -> Rect {
         self.ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(("test-rect", name.to_string())))).unwrap_or_else(|| panic!("nothing recorded for {name}"))
     }
@@ -525,6 +528,11 @@ fn editing_a_selection_color_replaces_it_everywhere() {
     let before = crate::styles::selection_colors(&s.app().doc, &[welcome]);
     assert!(before.len() >= 3);
     s.scroll_inspector_down();
+    // Collapsed to swatches in the title; the title opens the list.
+    if s.try_rect_of("selhex:0").is_none() {
+        s.click(s.rect_of("selection-colors").center());
+        s.scroll_inspector_down();
+    }
     let r = s.rect_of("selhex:0");
     s.click(r.center());
     s.type_text("123456");
@@ -1011,4 +1019,531 @@ fn projects_next_to_the_library_are_reported() {
     std::fs::create_dir_all(base.join("projects")).unwrap();
     assert_eq!(crate::shell::stray_projects_dir(&lib), Some(base.join("projects")));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn panel_follows_the_selection_like_figma() {
+    // Nothing selected: Page (with Show in exports), Styles and Export of the page.
+    let mut s = Sim::with(Options { select: Some("none".into()), ..Default::default() });
+    s.frame(vec![]);
+    assert!(s.app().selection.is_empty());
+    // Frame: the header shows its type; switching it to Section and back works.
+    let mut s = Sim::with(Options { select: Some("Welcome".into()), ..Default::default() });
+    let w = s.by_name("Welcome");
+    s.click(s.rect_of("hdr-kind").center());
+    let at = s.rect_of("hdr-kind").left_bottom() + Vec2::new(0.0, 2.0);
+    s.click(at + Vec2::new(40.0, theme::MENU_PADDING + theme::MENU_ITEM_HEIGHT * 2.5));
+    assert!(matches!(s.app().doc.get(w).unwrap().kind, NodeKind::Section));
+    s.cmd_key(Key::Z);
+    assert!(matches!(s.app().doc.get(w).unwrap().kind, NodeKind::Frame(_)));
+    // Constrain proportions: height follows a typed width.
+    s.frame(vec![]);
+    s.click(s.rect_of("size-proportions").center());
+    assert!(s.app().doc.get(w).unwrap().constrain_proportions);
+    let (w0, h0) = {
+        let n = s.app().doc.get(w).unwrap();
+        (n.size.x, n.size.y)
+    };
+    s.shell.app.selection = vec![w];
+    let r = s.field_rect("w");
+    s.click(r.center());
+    s.cmd_key(Key::A);
+    s.type_text(&format!("{}", w0 * 2.0));
+    s.key(Key::Enter);
+    let n = s.app().doc.get(w).unwrap();
+    assert!((n.size.y - h0 * 2.0).abs() < 0.5, "height doubled with width");
+}
+
+fn inspector_fixture(s: &mut Sim, kind: NodeKind) -> NodeId {
+    let app = &mut s.shell.app;
+    let id = app.doc.alloc_id();
+    let mut n = desigma_doc::Node::rectangle(id, desigma_doc::Rect::new(30., 40., 180., 150.));
+    n.name = kind.default_name().to_owned();
+    n.kind = kind;
+    app.doc.insert(app.page, n).unwrap();
+    id
+}
+fn inspect_layers(s: &mut Sim, ids: &[NodeId]) {
+    s.shell.app.selection = ids.to_vec();
+    s.frame(vec![]);
+    s.frame(vec![]);
+}
+fn inspector_number(s: &mut Sim, key: &str, value: &str) {
+    s.click(s.field_rect(key).center());
+    s.cmd_key(Key::A);
+    s.type_text(value);
+    s.key(Key::Enter);
+}
+#[test]
+fn panel_by_selection_geometry_and_scroll() {
+    let mut s = Sim::new();
+    let star = inspector_fixture(&mut s, NodeKind::Star { count: 5, inner_ratio: 0.4 });
+    let ellipse = inspector_fixture(&mut s, NodeKind::Ellipse(Default::default()));
+    inspect_layers(&mut s, &[star]);
+    inspector_number(&mut s, "shape-count", "8");
+    inspector_number(&mut s, "star-ratio", "65");
+    assert!(matches!(s.app().doc.get(star).unwrap().kind,NodeKind::Star{count:8,inner_ratio} if (inner_ratio-0.65).abs()<0.001));
+    s.scroll_inspector_down();
+    inspect_layers(&mut s, &[ellipse]);
+    assert_eq!(s.app().props.scroll, 0.);
+    inspector_number(&mut s, "arc-sweep", "50");
+    inspector_number(&mut s, "arc-start", "90");
+    inspector_number(&mut s, "arc-inner", "45");
+    let NodeKind::Ellipse(arc) = s.app().doc.get(ellipse).unwrap().kind else { panic!() };
+    assert!((arc.start.to_degrees() - 90.).abs() < 0.01 && (arc.end.to_degrees() - 270.).abs() < 0.01);
+    assert!((arc.inner_radius - 0.45).abs() < 0.001);
+    s.cmd_key(Key::Z);
+    assert!(matches!(s.app().doc.get(ellipse).unwrap().kind,NodeKind::Ellipse(a) if a.inner_radius==0.));
+}
+#[test]
+fn panel_by_selection_section_fit_preserves_children() {
+    let mut s = Sim::new();
+    let section = inspector_fixture(&mut s, NodeKind::Section);
+    let child = s.shell.app.doc.alloc_id();
+    s.shell.app.doc.insert(section, desigma_doc::Node::rectangle(child, desigma_doc::Rect::new(20., 15., 60., 30.))).unwrap();
+    let before = s.app().doc.world_transform(child);
+    inspect_layers(&mut s, &[section]);
+    s.click(s.rect_of("layout-fit").center());
+    assert_eq!(s.app().doc.get(section).unwrap().size, DV::new(60., 30.));
+    assert_eq!(before, s.app().doc.world_transform(child));
+    s.cmd_key(Key::Z);
+    assert_eq!(s.app().doc.get(section).unwrap().size, DV::new(180., 150.));
+}
+#[test]
+fn panel_by_selection_mixed_order() {
+    let mut s = Sim::new();
+    let text = inspector_fixture(&mut s, NodeKind::Text(Default::default()));
+    let rect = inspector_fixture(&mut s, NodeKind::Rectangle);
+    for ids in [[text, rect], [rect, text]] {
+        inspect_layers(&mut s, &ids);
+        let headings: Vec<_> = s
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                egui::Shape::Text(t) if t.pos.x > 1359. => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(headings.contains(&"Appearance"));
+        assert!(!headings.contains(&"Typography") && !headings.contains(&"Corner radius") && !headings.contains(&"Fill"));
+    }
+}
+#[test]
+fn panel_by_selection_vector_and_image_controls() {
+    let mut s = Sim::new();
+    let path = desigma_doc::Path {
+        cmds: vec![desigma_doc::PathCmd::MoveTo(DV::new(0., 0.)), desigma_doc::PathCmd::LineTo(DV::new(80., 80.))],
+        fill_rule: desigma_doc::FillRule::NonZero,
+    };
+    let vector = inspector_fixture(&mut s, NodeKind::Vector { paths: vec![path], network: None });
+    inspect_layers(&mut s, &[vector]);
+    s.click(s.rect_of("edit-vector").center());
+    assert!(s.app().canvas.vedit.is_some());
+    s.frame(vec![]);
+    s.click(s.rect_of("edit-vector").center());
+    assert!(s.app().canvas.vedit.is_none());
+    let photo = inspector_fixture(&mut s, NodeKind::Rectangle);
+    let mut paint = Paint::solid(Color::WHITE);
+    paint.kind = desigma_doc::PaintKind::Image { image_ref: "photo".into(), scale_mode: Default::default() };
+    s.shell.app.doc.get_mut(photo).unwrap().fills = vec![paint];
+    inspect_layers(&mut s, &[photo]);
+    let r = s.rect_of("image-mode-0");
+    s.click(r.center());
+    s.frame(vec![]);
+    s.click(r.left_bottom() + Vec2::new(35., 2. + theme::MENU_PADDING + theme::MENU_ITEM_HEIGHT * 1.5));
+    assert!(matches!(&s.app().doc.get(photo).unwrap().fills[0].kind, desigma_doc::PaintKind::Image { scale_mode: desigma_doc::ImageScaleMode::Fit, .. }));
+}
+
+#[test]
+fn panel_by_selection_batch_shapes_preserve_other_values() {
+    let mut s = Sim::new();
+    let ids = [0.25, 0.7].map(|inner_ratio| inspector_fixture(&mut s, NodeKind::Star { count: 5, inner_ratio }));
+    inspect_layers(&mut s, &ids);
+    inspector_number(&mut s, "shape-count", "9");
+    for (id, ratio) in ids.into_iter().zip([0.25, 0.7]) {
+        assert!(matches!(s.app().doc.get(id).unwrap().kind,NodeKind::Star{count:9,inner_ratio} if inner_ratio==ratio));
+    }
+    s.cmd_key(Key::Z);
+    assert!(ids.iter().all(|id| matches!(s.app().doc.get(*id).unwrap().kind, NodeKind::Star { count: 5, .. })));
+    let arcs = [90_f32, 180.].map(|deg| inspector_fixture(&mut s, NodeKind::Ellipse(desigma_doc::ArcData { end: deg.to_radians(), ..Default::default() })));
+    inspect_layers(&mut s, &arcs);
+    inspector_number(&mut s, "arc-start", "30");
+    for (id, end) in arcs.into_iter().zip([120., 210.]) {
+        let NodeKind::Ellipse(a) = s.app().doc.get(id).unwrap().kind else { panic!() };
+        assert!((a.end.to_degrees() - end).abs() < 0.01);
+    }
+}
+#[test]
+fn panel_by_selection_batch_fit_is_one_undo() {
+    let mut s = Sim::new();
+    let ids = [NodeKind::Section, NodeKind::Frame(Default::default())].map(|kind| inspector_fixture(&mut s, kind));
+    for parent in ids {
+        let id = s.shell.app.doc.alloc_id();
+        s.shell.app.doc.insert(parent, desigma_doc::Node::rectangle(id, desigma_doc::Rect::new(20., 15., 60., 30.))).unwrap();
+    }
+    inspect_layers(&mut s, &ids);
+    s.click(s.rect_of("layout-fit").center());
+    assert!(ids.iter().all(|id| s.app().doc.get(*id).unwrap().size == DV::new(60., 30.)));
+    s.cmd_key(Key::Z);
+    assert!(ids.iter().all(|id| s.app().doc.get(*id).unwrap().size == DV::new(180., 150.)));
+}
+#[test]
+fn panel_by_selection_batch_images_and_native_size() {
+    use desigma_doc::{ImageScaleMode as Mode, PaintKind};
+    let mut s = Sim::new();
+    let ids = ["one", "two"].map(|name| {
+        let id = inspector_fixture(&mut s, NodeKind::Rectangle);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(64, 32).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        s.shell.app.doc.images.insert(name.into(), bytes.into_inner());
+        let mut paint = Paint::solid(Color::WHITE);
+        paint.kind = PaintKind::Image { image_ref: name.into(), scale_mode: if name == "one" { Mode::Fill } else { Mode::Tile } };
+        s.shell.app.doc.get_mut(id).unwrap().fills = vec![paint];
+        id
+    });
+    inspect_layers(&mut s, &ids);
+    let r = s.rect_of("image-mode-0");
+    s.click(r.center());
+    s.frame(vec![]);
+    s.click(r.left_bottom() + Vec2::new(35., 2. + theme::MENU_PADDING + theme::MENU_ITEM_HEIGHT * 1.5));
+    for (id, name) in ids.into_iter().zip(["one", "two"]) {
+        assert!(matches!(&s.app().doc.get(id).unwrap().fills[0].kind,PaintKind::Image{scale_mode:Mode::Fit,image_ref} if image_ref==name));
+    }
+    inspect_layers(&mut s, &ids[..1]);
+    s.click(s.rect_of("image-original-0").center());
+    assert_eq!(s.app().doc.get(ids[0]).unwrap().size, DV::new(64., 32.));
+    s.cmd_key(Key::Z);
+    assert_eq!(s.app().doc.get(ids[0]).unwrap().size, DV::new(180., 150.));
+}
+
+#[test]
+fn layer_sync_name_across_layers_canvas_and_inspector() {
+    let mut s = Sim::with(Options { select: Some("Welcome".into()), ..Default::default() });
+    let id = s.by_name("Welcome");
+    let name = s.rect_of(&format!("layer-name-{}", id.0)).center();
+    s.click(name);
+    s.click(name);
+    s.frame(vec![]);
+    assert_eq!(s.app().layers.renaming, Some(id));
+    s.type_text("Checkout");
+    s.key(Key::Enter);
+    assert_eq!(s.app().doc.get(id).unwrap().name, "Checkout");
+    s.frame(vec![]);
+    let count = s.shapes.iter().filter(|item| matches!(&item.shape,egui::Shape::Text(t) if t.galley.text()=="Checkout")).count();
+    assert!(count >= 3, "expected name in Layers, canvas and inspector, got {count}");
+    s.click(s.rect_of("inspector-layer-name").center());
+    s.type_text("Payment");
+    s.key(Key::Enter);
+    assert_eq!(s.app().doc.get(id).unwrap().name, "Payment");
+    s.cmd_key(Key::Z);
+    assert_eq!(s.app().doc.get(id).unwrap().name, "Checkout");
+    s.cmd_key(Key::R);
+    s.frame(vec![]);
+    assert_eq!(s.app().layers.renaming, Some(id));
+    s.type_text("Cancelled");
+    s.key(Key::Escape);
+    assert_eq!(s.app().doc.get(id).unwrap().name, "Checkout");
+    s.frame(vec![]);
+    let label = crate::canvas::draw::label_rects(s.app(), s.app().canvas_rect).into_iter().find(|v| v.0 == id).unwrap().1.center();
+    s.click(label);
+    s.click(label);
+    s.frame(vec![]);
+    s.type_text("Order");
+    s.key(Key::Enter);
+    assert_eq!(s.app().doc.get(id).unwrap().name, "Order");
+}
+#[test]
+fn layer_sync_purple_components_inside_frame() {
+    let mut s = Sim::new();
+    let mut parent = s.by_name("Welcome");
+    let mut nodes = vec![];
+    for (name, kind) in
+        [("Buttons", NodeKind::ComponentSet(Default::default())), ("State=On", NodeKind::Component(Default::default())), ("Surface", NodeKind::Rectangle)]
+    {
+        let id = s.shell.app.doc.alloc_id();
+        let mut n = desigma_doc::Node::new(id, kind);
+        n.name = name.into();
+        n.size = DV::new(100., 40.);
+        s.shell.app.doc.insert(parent, n).unwrap();
+        parent = id;
+        nodes.push(id);
+    }
+    inspect_layers(&mut s, &[nodes[2]]);
+    for (name, color) in [("Buttons", theme::TEXT_COMPONENT), ("State=On", theme::TEXT_COMPONENT), ("Surface", theme::TEXT_COMPONENT)] {
+        assert!(s.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(t) if t.pos.x<320. && t.galley.text()==name && t.override_text_color.unwrap_or(t.fallback_color)==color)),"layer {name}");
+    }
+    inspect_layers(&mut s, &[nodes[1]]);
+    assert!(s.shapes.iter().any(|item| matches!(&item.shape,egui::Shape::Rect(r) if r.rect.left()<320. && r.fill==theme::BG_SELECTED && r.rect.height()==24.)));
+}
+#[test]
+fn layer_sync_rename_blur_and_empty_input() {
+    let mut s = Sim::with(Options { select: Some("Welcome".into()), ..Default::default() });
+    let id = s.by_name("Welcome");
+    assert!(crate::panels::context::labels(s.app()).iter().any(|v| v == "Rename"));
+    s.cmd_key(Key::R);
+    s.frame(vec![]);
+    s.type_text("   ");
+    s.key(Key::Enter);
+    assert_eq!(s.app().doc.get(id).unwrap().name, "Welcome");
+    s.key(Key::F2);
+    s.frame(vec![]);
+    s.type_text("  My frame  ");
+    s.click(Pos2::new(950., 870.));
+    assert_eq!(s.app().doc.get(id).unwrap().name, "My frame");
+}
+
+fn chord(s: &mut Sim, m: Modifiers, k: Key) {
+    s.mods = m;
+    s.key(k);
+    s.mods = Modifiers::NONE;
+}
+
+#[test]
+fn reference_shortcuts_panels_and_zoom() {
+    let mut s = Sim::new();
+    let before = s.app().canvas_rect;
+    s.cmd_key(Key::Backslash);
+    assert!(s.app().ui.hide_ui && s.app().canvas_rect.width() > before.width() + 400.);
+    s.cmd_key(Key::Backslash);
+    assert_eq!(s.app().canvas_rect, before);
+    chord(&mut s, Modifiers::ALT, Key::Num2);
+    assert_eq!(s.app().ui.rail, Some(crate::app::RailItem::Assets));
+    chord(&mut s, Modifiers::ALT, Key::Num1);
+    assert_eq!(s.app().ui.rail, Some(crate::app::RailItem::File));
+    chord(&mut s, Modifiers::ALT, Key::Num9);
+    assert_eq!(s.app().ui.right_tab, Some(crate::app::RightTab::Prototype));
+    chord(&mut s, Modifiers::ALT, Key::Num8);
+    assert_eq!(s.app().ui.right_tab, Some(crate::app::RightTab::Design));
+    let id = s.by_name("Welcome");
+    inspect_layers(&mut s, &[id]);
+    shift_key(&mut s, Key::Num2);
+    let focused = s.app().view.zoom;
+    shift_key(&mut s, Key::Exclamationmark);
+    assert!(focused > s.app().view.zoom);
+    chord(&mut s, Modifiers::COMMAND | Modifiers::SHIFT, Key::O);
+    assert!(s.app().ui.outlines);
+    chord(&mut s, Modifiers::COMMAND | Modifiers::SHIFT, Key::O);
+    chord(&mut s, Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
+    assert!(s.app().ui.pixel_preview);
+    shift_key(&mut s, Key::Slash);
+    assert!(s.app().dialog.as_ref().is_some_and(|d| d.lines.len() > 90));
+}
+#[test]
+fn reference_shortcuts_navigation() {
+    let mut s = Sim::new();
+    let id = s.by_name("Welcome");
+    inspect_layers(&mut s, &[id]);
+    s.key(Key::N);
+    assert_ne!(s.app().selection, [id]);
+    shift_key(&mut s, Key::N);
+    assert_eq!(s.app().selection, [id]);
+    let a = s.by_name("Welcome back");
+    inspect_layers(&mut s, &[a]);
+    s.key(Key::Tab);
+    assert_ne!(s.app().selection, [a]);
+    shift_key(&mut s, Key::Tab);
+    assert_eq!(s.app().selection, [a]);
+    s.key(Key::Slash);
+    assert_eq!(s.app().selection, [s.app().doc.get(a).unwrap().parent.unwrap()]);
+    let first = *s.app().doc.pages.last().unwrap();
+    let second = s.shell.app.add_page().unwrap();
+    s.key(Key::PageUp);
+    assert_eq!(s.app().page, first);
+    s.key(Key::PageDown);
+    assert_eq!(s.app().page, second);
+}
+#[test]
+fn reference_shortcuts_text_formatting() {
+    let mut s = Sim::with(Options { select: Some("Welcome back".into()), ..Default::default() });
+    let id = s.by_name("Welcome back");
+    let original = text_of(&s, id).style;
+    chord(&mut s, Modifiers::COMMAND | Modifiers::ALT, Key::T);
+    assert_eq!(text_of(&s, id).style.align_h, desigma_doc::TextAlignH::Center);
+    chord(&mut s, Modifiers::ALT, Key::Period);
+    assert!(text_of(&s, id).style.letter_spacing > original.letter_spacing);
+    chord(&mut s, Modifiers::COMMAND | Modifiers::SHIFT, Key::X);
+    assert_eq!(text_of(&s, id).style.decoration, desigma_doc::TextDecoration::Strikethrough);
+    s.key(Key::Enter);
+    chord(&mut s, Modifiers::COMMAND | Modifiers::ALT, Key::R);
+    assert_eq!(text_of(&s, id).style.align_h, desigma_doc::TextAlignH::Right);
+    s.key(Key::Escape);
+    chord(&mut s, Modifiers::COMMAND | Modifiers::SHIFT, Key::U);
+    assert!(s.app().dialog.is_some());
+    let mut dialog = s.shell.app.dialog.take().unwrap();
+    dialog.input = Some("https://example.org".into());
+    crate::home::dialog::finish(&mut s.shell.app, dialog);
+    assert!(crate::proto::has_interactions(&s.app().doc, id));
+}
+#[test]
+fn reference_shortcuts_edit_and_undo() {
+    let mut s = Sim::new();
+    let a = inspector_fixture(&mut s, NodeKind::Rectangle);
+    let b = inspector_fixture(&mut s, NodeKind::Rectangle);
+    inspect_layers(&mut s, &[a]);
+    s.key(Key::Num5);
+    s.key(Key::Num7);
+    assert_eq!(s.app().doc.get(a).unwrap().opacity, 0.57);
+    chord(&mut s, Modifiers::COMMAND | Modifiers::ALT, Key::C);
+    inspect_layers(&mut s, &[b]);
+    chord(&mut s, Modifiers::COMMAND | Modifiers::ALT, Key::V);
+    assert_eq!(s.app().doc.get(b).unwrap().opacity, 0.57);
+    shift_key(&mut s, Key::X);
+    assert!(s.app().doc.get(b).unwrap().fills.is_empty());
+    assert!(!s.app().doc.get(b).unwrap().stroke.paints.is_empty());
+    s.cmd_key(Key::C);
+    inspect_layers(&mut s, &[a]);
+    chord(&mut s, Modifiers::COMMAND | Modifiers::SHIFT, Key::R);
+    assert!(s.app().doc.get(a).is_none());
+    s.cmd_key(Key::Z);
+    assert!(s.app().doc.get(a).is_some());
+    inspect_layers(&mut s, &[a]);
+    chord(&mut s, Modifiers::COMMAND | Modifiers::SHIFT, Key::H);
+    assert!(!s.app().doc.get(a).unwrap().visible);
+}
+
+#[test]
+fn layer_component_branch_selection_and_labels() {
+    let mut s = Sim::new();
+    let mut parent = s.shell.app.page;
+    let mut ids = Vec::new();
+    for (kind, name) in [
+        (NodeKind::ComponentSet(Default::default()), "Field"),
+        (NodeKind::Component(Default::default()), "Property 1=Variant2"),
+        (NodeKind::Frame(Default::default()), "Content"),
+    ] {
+        let id = s.shell.app.doc.alloc_id();
+        let mut node = desigma_doc::Node::new(id, kind);
+        node.name = name.into();
+        node.size = DV::new(120., 80.);
+        s.shell.app.doc.insert(parent, node).unwrap();
+        s.shell.app.layers.expanded.insert(id);
+        ids.push(id);
+        parent = id;
+    }
+    inspect_layers(&mut s, &[ids[0]]);
+    let row = s.rect_of(&format!("layer-row-{}", ids[0].0));
+    let last = s.rect_of(&format!("layer-row-{}", ids[2].0));
+    assert!(s.shapes.iter().any(|item| matches!(&item.shape,egui::Shape::Rect(r) if r.rect==row.shrink2(Vec2::new(0.,4.)) && r.fill==theme::BG_SELECTED)));
+    assert!(s.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Rect(r) if r.rect.contains(last.center()) && r.rect.width()==last.width() && r.fill==theme::BG_SELECTED_SECONDARY)));
+    for label in ["Variant2", "Content"] {
+        assert!(s.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(t) if t.pos.x<320. && t.galley.text()==label && t.override_text_color.unwrap_or(t.fallback_color)==theme::TEXT_COMPONENT)),"{label}");
+    }
+    assert_eq!(s.app().doc.get(ids[1]).unwrap().name, "Property 1=Variant2");
+    s.click(s.rect_of("layers-collapse").center());
+    assert!(s.app().layers.expanded.is_empty());
+    assert_eq!(s.app().selection, [ids[0]]);
+}
+
+#[test]
+fn simple_canvas_context_menu() {
+    let mut s = Sim::with(Options { select: Some("Welcome".into()), ..Default::default() });
+    let pos = s.app().canvas_rect.right_bottom() - Vec2::new(45., 95.);
+    s.right_click(pos);
+    assert!(s.app().selection.is_empty());
+    assert_eq!(s.app().ui.ctx_menu, Some(pos));
+    assert_eq!(crate::panels::context::labels(s.app()), ["Paste here", "Show/Hide UI", "Show/Hide comments", "Cursor chat", "Actions…", "Plugins", "Widgets"]);
+    s.key(Key::Escape);
+    shift_key(&mut s, Key::C);
+    assert!(s.app().comments.pins_hidden);
+    s.key(Key::Slash);
+    s.frame(vec![]);
+    assert!(s.app().ui.chat_input.is_some());
+    s.type_text("Hi");
+    s.key(Key::Enter);
+    assert!(s.app().ui.chat_input.is_none());
+    let (_, message, _, live) = s.app().ui.chat_message.as_ref().unwrap();
+    assert_eq!(message, "Hi");
+    assert!(!live);
+}
+
+fn checkbox_component_fixture() -> (Sim, NodeId, NodeId) {
+    use desigma_doc::{ComponentPropDef, PropKind, PropValue};
+    let mut s = Sim::new();
+    let mut doc = desigma_doc::Document::new("Checkbox");
+    let page = doc.add_page("Components");
+    let set = doc.alloc_id();
+    let mut n = desigma_doc::Node::new(set, NodeKind::ComponentSet(Default::default()));
+    n.size = DV::new(60., 90.5);
+    n.name = "Checkbox".into();
+    for (name, off, on) in [("Ischecked", "False", "True"), ("Device", "Web", "Mobile")] {
+        n.component.props.push(ComponentPropDef {
+            name: name.into(),
+            kind: PropKind::Variant { options: vec![off.into(), on.into()] },
+            default: PropValue::Variant(off.into()),
+        });
+    }
+    doc.insert(page, n).unwrap();
+    let mut active = set;
+    for (value, y) in [("False, Device=Web", 20.), ("True, Device=Mobile", 51.)] {
+        active = doc.alloc_id();
+        let mut variant = desigma_doc::Node::new(active, NodeKind::Component(Default::default()));
+        variant.name = format!("Ischecked={value}");
+        variant.size = DV::new(20., 20.);
+        variant.transform = desigma_doc::Affine::translate(20., y);
+        doc.insert(set, variant).unwrap();
+        let id = doc.alloc_id();
+        let mut mark = desigma_doc::Node::frame(id, desigma_doc::Rect::new(4., 4., 12., 12.));
+        mark.name = "Mark".into();
+        doc.insert(active, mark).unwrap();
+    }
+    desigma_doc::create_instance(&mut doc, active, page, DV::new(150., 40.)).apply(&mut doc).unwrap();
+    let inst = *doc.get(page).unwrap().children.last().unwrap();
+    s.shell.app.replace_document(doc, None);
+    s.shell.app.layers.expanded.extend([set, active, inst]);
+    (s, set, inst)
+}
+
+#[test]
+fn checkbox_component_panel_keeps_variant_and_property_controls_together() {
+    let (mut s, set, inst) = checkbox_component_fixture();
+    inspect_layers(&mut s, &[set]);
+    for key in ["propdef:Ischecked", "propdef:Device"] {
+        assert!(s.rect_of(key).is_positive());
+    }
+    inspect_layers(&mut s, &[inst]);
+    let toggle = s.rect_of("toggle:prop:Ischecked");
+    assert!(s.rect_of("prop:Device").top() > toggle.top());
+    s.click(toggle.center());
+    let source = s.app().main_of(inst).unwrap();
+    assert_eq!(s.app().doc.get(source).unwrap().name, "Ischecked=False, Device=Web");
+    assert_eq!(s.app().doc.get(inst).unwrap().name, "Checkbox");
+    s.cmd_key(Key::Z);
+    assert_eq!(s.app().doc.get(s.app().main_of(inst).unwrap()).unwrap().name, "Ischecked=True, Device=Mobile");
+}
+
+#[test]
+fn frame_copy_alt_drag_and_duplicate_increment_names() {
+    let mut s = Sim::new();
+    let mut doc = desigma_doc::Document::new("Frames");
+    let page = doc.add_page("Design");
+    let original = doc.alloc_id();
+    let mut frame = desigma_doc::Node::frame(original, desigma_doc::Rect::new(30., 30., 180., 100.));
+    frame.name = "Frame 3".into();
+    doc.insert(page, frame).unwrap();
+    s.shell.app.replace_document(doc, None);
+    inspect_layers(&mut s, &[original]);
+    let start = s.screen(100., 70.);
+    s.mods = Modifiers::ALT;
+    s.drag(start, start + Vec2::new(0., 200.));
+    s.mods = Modifiers::NONE;
+    let copied = s.app().selection[0];
+    assert_ne!(copied, original);
+    assert_eq!(s.app().doc.get(copied).unwrap().parent, Some(page));
+    assert_eq!(s.app().doc.get(copied).unwrap().name, "Frame 4");
+    assert_eq!(s.app().doc.get(original).unwrap().name, "Frame 3");
+    s.cmd_key(Key::D);
+    let third = s.app().selection[0];
+    assert_eq!(s.app().doc.get(third).unwrap().name, "Frame 5");
+    s.cmd_key(Key::Z);
+    assert!(s.app().doc.get(third).is_none());
+    assert!(s.shell.app.redo());
+    assert_eq!(s.app().doc.get(third).unwrap().name, "Frame 5");
+    inspect_layers(&mut s, &[original]);
+    let text = s.shell.app.copy_selection().unwrap();
+    for name in ["Frame 6", "Frame 7"] {
+        s.frame(vec![Event::Paste(text.clone())]);
+        let node = s.app().doc.get(s.app().selection[0]).unwrap();
+        assert_eq!(node.name, name);
+        assert_eq!(node.parent, Some(page));
+    }
 }

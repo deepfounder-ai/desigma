@@ -26,6 +26,8 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct AssetsState {
     pub query: String,
+    details: Option<Details>,
+    preview: Thumbs,
     pub scroll: f32,
     /// Component being dragged out of the panel.
     pub drag: Option<NodeId>,
@@ -284,6 +286,7 @@ impl Thumbs {
 /// What happened to the rows this frame.
 #[derive(Default)]
 struct Outcome {
+    inspect: Option<(NodeId, Option<usize>, Rect)>,
     started: Option<NodeId>,
     /// Index into the library entries of a row drag that started.
     started_lib: Option<usize>,
@@ -342,6 +345,8 @@ fn row_events(r: &egui::Response, e: &AssetEntry, src: Option<usize>, out: &mut 
     }
     if r.double_clicked() && src.is_none() {
         out.go_main = Some(e.id);
+    } else if r.clicked() {
+        out.inspect = Some((e.id, src, r.rect));
     }
 }
 
@@ -563,6 +568,51 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
     app.assets.thumbs = thumbs;
     app.assets.lib_thumbs = lib_thumbs;
     scrollbar(ui, list, scroll, content_h);
+    if let Some((id, src, anchor)) = out.inspect {
+        let library = src.and_then(|k| lib_entries.get(k)).map(|e| (e.library_id.clone(), e.key.clone()));
+        app.assets.details = Some(Details { id, library, anchor });
+        app.assets.preview = Thumbs::default();
+    }
+    if out.started.is_some() || out.started_lib.is_some() || out.go_main.is_some() {
+        app.assets.details = None;
+    }
+    if let Some(detail) = app.assets.details.take() {
+        let entry = entries.iter().zip(&srcs).find(|(e, src)| {
+            e.id == detail.id
+                && match (&detail.library, src) {
+                    (None, None) => true,
+                    (Some((id, key)), Some(k)) => lib_entries.get(*k).is_some_and(|le| le.library_id == *id && le.key == *key),
+                    _ => false,
+                }
+        });
+        if let Some((entry, src)) = entry {
+            let doc = match &detail.library {
+                Some((id, _)) => lib_docs.get(id).map(|d| d.as_ref()),
+                None => Some(&app.doc),
+            };
+            if let Some(doc) = doc {
+                match details_panel(ui.ctx(), region, &detail, entry, doc, &mut app.assets.preview, app.now) {
+                    DetailAction::Keep => app.assets.details = Some(detail),
+                    DetailAction::Close => {}
+                    DetailAction::Insert => {
+                        if let Some((library, key)) = detail.library {
+                            let at = app.view.to_page(app.canvas_rect.min, app.canvas_rect.center());
+                            app.drop_library_asset(&library, &key, at);
+                        } else {
+                            app.insert_at_view_center(entry.id);
+                        }
+                    }
+                    DetailAction::Drag => {
+                        if let Some(k) = src {
+                            out.started_lib = Some(*k);
+                        } else {
+                            out.started = Some(entry.id);
+                        }
+                    }
+                }
+            }
+        }
+    }
     if out.started.is_some() {
         app.assets.drag = out.started;
     }
@@ -573,6 +623,89 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
         app.go_to_main_component(c);
     }
     drag(app, ui);
+}
+
+struct Details {
+    id: NodeId,
+    library: Option<(String, String)>,
+    anchor: Rect,
+}
+
+enum DetailAction {
+    Keep,
+    Close,
+    Insert,
+    Drag,
+}
+
+/// Independent texture cache so that list cells and larger previews never
+/// invalidate each other's render size. Use the same insertion paths as drag.
+fn details_panel(ctx: &Context, region: Rect, detail: &Details, e: &AssetEntry, doc: &Document, thumbs: &mut Thumbs, now: f64) -> DetailAction {
+    let Some(node) = doc.get(e.id) else { return DetailAction::Close };
+    let owner = node.parent.and_then(|p| doc.get(p)).filter(|n| matches!(n.kind, NodeKind::ComponentSet(_))).unwrap_or(node);
+    let description = if owner.component.description.is_empty() { &node.component.description } else { &owner.component.description };
+    let link = if owner.component.doc_link.is_empty() { &node.component.doc_link } else { &owner.component.doc_link };
+    let mut action = DetailAction::Keep;
+    let width = 288.;
+    let height = if link.is_empty() { 342. } else { 370. };
+    let left = (region.right() + 8.).min(ctx.content_rect().right() - width - 8.);
+    let placement = Rect::from_min_size(Pos2::new(left + width, region.top()), Vec2::ZERO);
+    thumbs.begin_frame();
+    let close =
+        widgets::popover::show(ctx, Id::new("asset-details"), detail.anchor, placement, width, height, crate::i18n::tr("Component details"), |ui, body| {
+            let x = body.left() + 16.;
+            let w = body.width() - 32.;
+            let y = body.top() + 28.;
+            let preview = Rect::from_min_size(body.left_top(), Vec2::new(width, 158.));
+            ui.painter().rect_filled(preview, 0., theme::BG_SECONDARY);
+            if let Some((tex, size)) = thumbs.get(ctx, doc, e.id, preview.size() - Vec2::splat(40.), now) {
+                ui.painter().image(tex, Rect::from_center_size(preview.center(), size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)), Color32::WHITE);
+            } else {
+                icons::paint(ui.painter(), Icon::Component, preview.center(), 24., theme::TEXT_COMPONENT);
+            }
+            widgets::record(ui, "asset-detail-preview", preview);
+            let resp = ui.interact(preview, ui.id().with("asset-preview"), Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+            if resp.drag_started() {
+                action = DetailAction::Drag;
+            }
+            let painter = ui.painter();
+            let line = |y: f32, text: &str, font: egui::FontId, color: Color32| {
+                let short = widgets::elide(painter, text, &font, w);
+                painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, short, font, color);
+            };
+            line(y + 154., &e.name, theme::font_body_strong(), theme::TEXT);
+            let context = if e.variants > 0 {
+                format!("{}  ·  {} variants  ·  {}", e.page, e.variants, node.name)
+            } else {
+                format!("{}  ·  {} × {}", e.page, node.size.x.round(), node.size.y.round())
+            };
+            line(y + 175., &context, theme::font_small(), theme::TEXT_SECONDARY);
+            let blurb = if description.is_empty() { "Drag the preview to place an instance" } else { description.as_str() };
+            line(y + 198., &blurb.replace('\n', " "), theme::font_body(), theme::TEXT);
+            ui.interact(Rect::from_min_size(Pos2::new(x, y + 186.), Vec2::new(w, 24.)), ui.id().with("description"), Sense::hover()).on_hover_text(blurb);
+            if !link.is_empty() {
+                let r = Rect::from_min_size(Pos2::new(x, y + 212.), Vec2::new(w, 24.));
+                if link.starts_with("https://") || link.starts_with("http://") {
+                    ui.put(r, egui::Hyperlink::from_label_and_url("View documentation", link));
+                } else {
+                    line(y + 224., link, theme::font_small(), theme::TEXT_SECONDARY);
+                }
+            }
+            let button = Rect::from_min_size(Pos2::new(x, body.bottom() - 48.), Vec2::new(w, 32.));
+            widgets::record(ui, "asset-detail-insert", button);
+            if crate::comments::ui::button(ui, button, "asset-detail-insert", "Insert instance", true, true).clicked() {
+                action = DetailAction::Insert;
+            }
+        });
+    thumbs.end_frame();
+    if thumbs.pending {
+        ctx.request_repaint();
+    }
+    if close {
+        DetailAction::Close
+    } else {
+        action
+    }
 }
 
 /// Library entry `k` with its render document and thumbnail cache.
@@ -620,7 +753,17 @@ fn drag(app: &mut App, ui: &mut Ui) {
         if let Some(pos) = ptr.filter(|_| over_canvas) {
             let at = app.view.to_page(app.canvas_rect.min, pos);
             if let Some(comp) = comp {
-                app.insert_instance(comp, at);
+                let target = ui
+                    .input(|i| i.modifiers.alt)
+                    .then(|| crate::canvas::interact::hit_under(app, at, false))
+                    .flatten()
+                    .filter(|id| app.doc.get(*id).is_some_and(|n| desigma_doc::is_top_instance(n) && !n.locked));
+                if let Some(id) = target {
+                    app.swap_instance(id, comp);
+                    app.select_only(id);
+                } else {
+                    app.insert_instance(comp, at);
+                }
             } else if let Some(d) = lib {
                 app.drop_library_asset(&d.library_id, &d.key, at);
             }

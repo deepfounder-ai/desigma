@@ -238,6 +238,27 @@ fn set_key(id: NodeId) -> String {
     format!("s{}", id.0)
 }
 
+/// Key under which a main component is published from this file: its own key, or the
+/// key of its component set for a variant (sets are published as one asset).
+pub fn published_key_of(doc: &Document, comp: NodeId) -> Option<String> {
+    let n = doc.get(comp)?;
+    match n.kind {
+        NodeKind::ComponentSet(_) => Some(set_key(comp)),
+        NodeKind::Component(_) => match n.parent.and_then(|p| doc.get(p)) {
+            Some(p) if matches!(p.kind, NodeKind::ComponentSet(_)) => Some(set_key(p.id)),
+            _ => Some(component_key(comp)),
+        },
+        _ => None,
+    }
+}
+
+/// True when `consumer` places instances of its copy of library asset `key` (a component or
+/// a component set) published by library `library_id`.
+pub fn uses_library_asset(consumer: &Document, library_id: &str, key: &str) -> bool {
+    let Some(copy) = consumer.library.external.get(&local_key(library_id, key)).and_then(|e| e.node) else { return false };
+    components_of(consumer, copy).into_iter().any(|c| !instances_of(consumer, c).is_empty())
+}
+
 /// Assets this file can publish, as `(key, kind, name)`: components outside
 /// sets, component sets, styles, variable collections and variables (those not
 /// hidden from publishing). Assets imported from other libraries are excluded.

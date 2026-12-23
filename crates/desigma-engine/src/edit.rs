@@ -2,7 +2,7 @@
 //! dragging) while remembering the original state of every touched node, then
 //! turn the net change into one undoable `Command::Batch`.
 
-use desigma_doc::{Command, DocError, Document, History, Node, NodeId};
+use desigma_doc::{Command, DocError, Document, History, Node, NodeId, OverrideField};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -72,6 +72,34 @@ pub struct Tx {
     pub ed: Edit,
     cmds: Vec<Command>,
     inverses: Vec<Command>,
+    /// Set by component operations (property values, swaps, resets, detach) that rebuild
+    /// instance contents themselves: the instance locks below do not apply to them.
+    pub trusted: bool,
+    /// "Multi-edit variants" is on: edits to a variant's layers are repeated on the matching
+    /// layers (same name path) of the other variants in its set.
+    pub multi_edit: bool,
+}
+
+/// What a commit did, and which instance locks it applied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Commit {
+    /// A history step was recorded.
+    pub changed: bool,
+    /// Nodes whose edit to a property set by their main component was put back.
+    pub locked_props: usize,
+    /// The transaction tried to add, remove or reorder layers inside an instance (outside
+    /// a slot) and was cancelled as a whole.
+    pub locked_structure: bool,
+}
+
+/// Parents whose children a structural command changes (in `doc` after it applied, or in
+/// the inverse for removed nodes).
+fn changed_parents(c: &Command, out: &mut Vec<NodeId>) {
+    match c {
+        Command::Insert { parent, .. } | Command::Reparent { parent, .. } => out.push(*parent),
+        Command::Batch(v) => v.iter().for_each(|c| changed_parents(c, out)),
+        _ => {}
+    }
 }
 
 impl Tx {
@@ -98,10 +126,60 @@ impl Tx {
         }
     }
 
-    pub fn commit(mut self, doc: &mut Document, hist: &mut History) -> Result<bool, DocError> {
+    pub fn commit(self, doc: &mut Document, hist: &mut History) -> Result<bool, DocError> {
+        self.commit_report(doc, hist).map(|c| c.changed)
+    }
+
+    /// Commits like [`Tx::commit`] and reports the instance locks it applied: edits to
+    /// properties that the main component sets are put back, and adding, removing or
+    /// reordering layers inside an instance (outside its slots) cancels the transaction.
+    /// Changes inside a slot mark that slot's content as changed for this instance.
+    pub fn commit_report(mut self, doc: &mut Document, hist: &mut History) -> Result<Commit, DocError> {
+        let mut report = Commit::default();
         // connectors follow the nodes they join (and a moved connector its free ends)
         crate::connect::reroute_touched(doc, &mut self.ed);
+        let mut parents = Vec::new();
+        if !self.trusted {
+            self.cmds.iter().chain(self.inverses.iter()).for_each(|c| changed_parents(c, &mut parents));
+            parents.sort();
+            parents.dedup();
+            if parents.iter().any(|p| crate::components::structure_locked(doc, *p)) {
+                report.locked_structure = true;
+                self.cancel(doc);
+                return Ok(report);
+            }
+        }
         let mut updates = self.ed.updates(doc);
+        if !self.trusted {
+            report.locked_props = crate::components::lock_instance_edits(doc, &self.ed.before, &mut updates);
+            // Slot content changed in an instance: keep it through later syncs.
+            let mut slots: Vec<NodeId> = parents.iter().filter_map(|p| crate::components::slot_for_parent(doc, *p)).collect();
+            slots.sort();
+            slots.dedup();
+            for slot in slots {
+                if doc.get(slot).is_some_and(|n| n.component.overrides.contains(&OverrideField::SlotContent)) {
+                    continue;
+                }
+                match updates.iter_mut().find_map(|u| match u {
+                    Command::Update { node } if node.id == slot => Some(node),
+                    _ => None,
+                }) {
+                    Some(node) => {
+                        node.component.overrides.insert(OverrideField::SlotContent);
+                    }
+                    None => {
+                        if let Some(n) = doc.get(slot) {
+                            let mut n = n.clone();
+                            n.component.overrides.insert(OverrideField::SlotContent);
+                            updates.push(Command::Update { node: Box::new(n) });
+                        }
+                    }
+                }
+            }
+        }
+        if self.multi_edit {
+            crate::components::multi_edit_updates(doc, &self.ed.before, &mut updates);
+        }
         crate::components::record_overrides(doc, &self.ed.before, &mut updates);
         self.ed.revert(doc);
         while let Some(inv) = self.inverses.pop() {
@@ -109,8 +187,13 @@ impl Tx {
         }
         let mut all = std::mem::take(&mut self.cmds);
         all.extend(updates);
+        // A refused edit can leave updates that change nothing.
+        all.retain(|c| match c {
+            Command::Update { node } => doc.get(node.id).is_none_or(|cur| cur != node.as_ref()),
+            _ => true,
+        });
         if all.is_empty() {
-            return Ok(false);
+            return Ok(report);
         }
         let cmd = if all.len() == 1 { all.pop().unwrap() } else { Command::Batch(all) };
         // Edits to a main component also update its instances, in the same undo step.
@@ -118,7 +201,8 @@ impl Tx {
         let cmd = crate::components::with_sync(&mut trial, cmd);
         hist.exec(&mut trial, cmd)?;
         *doc = trial;
-        Ok(true)
+        report.changed = true;
+        Ok(report)
     }
 }
 
@@ -148,6 +232,47 @@ mod tests {
         assert!(!h.can_undo());
         h.redo(&mut d).unwrap();
         assert_eq!(d.get(nid).unwrap().size.x, 50.0);
+    }
+
+    #[test]
+    fn multi_edit_repeats_an_edit_on_matching_layers_of_sibling_variants() {
+        let mut d = Document::new("t");
+        let page = d.add_page("p");
+        let mut variants = Vec::new();
+        for (i, name) in ["State=Default", "State=Hover"].iter().enumerate() {
+            let f = d.alloc_id();
+            let mut fr = Node::frame(f, Rect::new(0.0, i as f32 * 60.0, 100.0, 40.0));
+            fr.name = (*name).into();
+            d.insert(page, fr).unwrap();
+            let r = d.alloc_id();
+            let mut bg = Node::rectangle(r, Rect::new(0.0, 0.0, 100.0, 40.0));
+            bg.name = "bg".into();
+            d.insert(f, bg).unwrap();
+            let c = desigma_doc::create_component(&mut d, f);
+            c.apply(&mut d).unwrap();
+            variants.push(f);
+        }
+        let c = desigma_doc::combine_as_variants(&mut d, &variants);
+        c.apply(&mut d).unwrap();
+        let bg = |d: &Document, v: NodeId| d.get(v).unwrap().children[0];
+        let mut h = History::default();
+        // Off (the default): only the edited variant changes.
+        let mut tx = Tx::new();
+        let b0 = bg(&d, variants[0]);
+        tx.ed.node(&mut d, b0).unwrap().opacity = 0.5;
+        tx.commit(&mut d, &mut h).unwrap();
+        assert_eq!(d.get(bg(&d, variants[1])).unwrap().opacity, 1.0);
+        // On: the matching "bg" of the other variant follows, the variants stay in place.
+        let mut tx = Tx::new();
+        tx.multi_edit = true;
+        tx.ed.node(&mut d, b0).unwrap().corner_radii = [8.0; 4];
+        let y_before = d.get(variants[1]).unwrap().transform.translation().y;
+        tx.commit(&mut d, &mut h).unwrap();
+        assert_eq!(d.get(bg(&d, variants[1])).unwrap().corner_radii, [8.0; 4]);
+        assert_eq!(d.get(variants[1]).unwrap().transform.translation().y, y_before);
+        // One undo step for both.
+        h.undo(&mut d).unwrap();
+        assert_eq!(d.get(bg(&d, variants[1])).unwrap().corner_radii, [0.0; 4]);
     }
 
     #[test]

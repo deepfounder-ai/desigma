@@ -101,7 +101,6 @@ pub enum Icon {
     FlipV,
     Flag,
     Play,
-    // projects library
     Folder,
     Trash,
     Clock,
@@ -145,6 +144,46 @@ pub enum Icon {
     /// Proportional scale on / off.
     Link,
     Unlink,
+    /// Layout flow: freeform (no auto layout).
+    FlowFree,
+    /// Fits a frame to its content.
+    ResizeToFit,
+    /// Edit each corner radius separately.
+    Corners,
+    /// Overflow menu ("More").
+    More,
+    /// Component configuration.
+    Configure,
+    /// Boolean component property.
+    BoolProp,
+    /// Instance swap component property / Apply instance swap property.
+    SwapProp,
+    /// Add variant.
+    AddVariant,
+    /// Return to instance.
+    Undo,
+    /// Warning (slot limits).
+    Warning,
+    /// Satisfied check.
+    Ok,
+    /// Information row.
+    Info,
+    /// Move up.
+    ChevronUp,
+    /// Auto layout on (title toggle).
+    AutoLayout,
+    /// Wrap auto layout.
+    WrapToggle,
+    /// Multi-edit variants.
+    MultiEdit,
+    /// Frame selection.
+    FrameSel,
+    /// Constrain proportions.
+    Proportions,
+    /// Individual padding.
+    PaddingSides,
+    /// Absolute position (ignore auto layout).
+    Pin,
 }
 
 impl Icon {
@@ -274,6 +313,26 @@ impl Icon {
         Icon::Crosshair,
         Icon::Link,
         Icon::Unlink,
+        Icon::FlowFree,
+        Icon::ResizeToFit,
+        Icon::Corners,
+        Icon::More,
+        Icon::Configure,
+        Icon::BoolProp,
+        Icon::SwapProp,
+        Icon::AddVariant,
+        Icon::Undo,
+        Icon::Warning,
+        Icon::Ok,
+        Icon::Info,
+        Icon::ChevronUp,
+        Icon::AutoLayout,
+        Icon::WrapToggle,
+        Icon::MultiEdit,
+        Icon::FrameSel,
+        Icon::Proportions,
+        Icon::PaddingSides,
+        Icon::Pin,
     ];
 
     /// Name of the vendored Lucide icon that stands in for this one (None for the logo).
@@ -352,9 +411,9 @@ impl Icon {
             Icon::Radius => "square-dashed",
             Icon::Opacity => "droplet",
             Icon::Mask => "venetian-mask",
-            Icon::DirHorizontal => "arrow-right",
-            Icon::DirVertical => "arrow-down",
-            Icon::Wrap => "wrap-text",
+            Icon::DirHorizontal => "columns-3",
+            Icon::DirVertical => "rows-3",
+            Icon::Wrap => "layout-grid",
             Icon::Spacing => "unfold-horizontal",
             Icon::PaddingH => "move-horizontal",
             Icon::PaddingV => "move-vertical",
@@ -402,6 +461,26 @@ impl Icon {
             Icon::Crosshair => "crosshair",
             Icon::Link => "link",
             Icon::Unlink => "unlink",
+            Icon::FlowFree => "layout-dashboard",
+            Icon::ResizeToFit => "shrink",
+            Icon::Corners => "scan",
+            Icon::More => "ellipsis",
+            Icon::Configure => "settings-2",
+            Icon::BoolProp => "toggle-left",
+            Icon::SwapProp => "replace",
+            Icon::AddVariant => "diamond-plus",
+            Icon::Undo => "undo-2",
+            Icon::Warning => "triangle-alert",
+            Icon::Ok => "circle-check",
+            Icon::Info => "info",
+            Icon::ChevronUp => "chevron-up",
+            Icon::AutoLayout => "layout-panel-left",
+            Icon::WrapToggle => "corner-down-left",
+            Icon::MultiEdit => "square-mouse-pointer",
+            Icon::FrameSel => "square-plus",
+            Icon::Proportions => "proportions",
+            Icon::PaddingSides => "square-square",
+            Icon::Pin => "pin",
         })
     }
 }
@@ -482,9 +561,28 @@ lucide!(
     "square-dashed",
     "droplet",
     "venetian-mask",
-    "arrow-right",
-    "arrow-down",
-    "wrap-text",
+    "columns-3",
+    "rows-3",
+    "layout-dashboard",
+    "shrink",
+    "scan",
+    "ellipsis",
+    "settings-2",
+    "toggle-left",
+    "replace",
+    "diamond-plus",
+    "undo-2",
+    "triangle-alert",
+    "circle-check",
+    "info",
+    "chevron-up",
+    "layout-panel-left",
+    "corner-down-left",
+    "square-mouse-pointer",
+    "square-plus",
+    "proportions",
+    "square-square",
+    "pin",
     "unfold-horizontal",
     "move-horizontal",
     "move-vertical",
@@ -638,7 +736,7 @@ mod tests {
         for i in Icon::ALL {
             assert!(seen.insert(*i), "{i:?} listed twice");
         }
-        assert_eq!(seen.len(), 123);
+        assert_eq!(seen.len(), 143);
     }
 
     #[test]

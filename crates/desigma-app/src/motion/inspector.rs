@@ -340,6 +340,8 @@ fn sections(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], region:
             theme::font_large(),
             theme::TEXT,
         );
+    } else if !app.can_rename(sel[0]) {
+        crate::widgets::field_text(ui.painter(), name_r, 8., 8., &n0.name, theme::font_large(), theme::TEXT);
     } else {
         let id = ui.id().with("mo-sel-name");
         if ui.rect_contains_pointer(name_r) || ui.memory(|m| m.has_focus(id)) {

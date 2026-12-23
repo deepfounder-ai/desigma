@@ -287,7 +287,15 @@ fn on_press(app: &mut App, rect: ERect, inp: &Inp) {
             }
         }
     }
-    let deep = inp.mods.command;
+    if inp.pressed && !inp.space {
+        if let Some((r, from)) = super::draw::add_variant_button(app, rect) {
+            if r.contains(pos) {
+                app.add_variant_from(from);
+                return;
+            }
+        }
+    }
+    let deep = inp.mods.command || inp.mods.ctrl;
     let target = if let Some(h) = handle_hit(app, rect, pos) {
         PressTarget::Handle(h)
     } else if let Some(id) = label_hit(app, rect, pos).or_else(|| hit_under(app, page, deep)) {
@@ -463,7 +471,8 @@ fn on_drag(app: &mut App, ui: &Ui, rect: ERect, inp: &Inp) {
             *c = cur;
             let r = rect_from_points(*start, cur);
             let mut sel = base.clone();
-            for id in hit::marquee_select(&app.doc, app.page, &r) {
+            let hits = if inp.mods.command || inp.mods.ctrl { hit::deep_marquee(&app.doc, app.page, &r) } else { hit::marquee_select(&app.doc, app.page, &r) };
+            for id in hits {
                 if !sel.contains(&id) {
                     sel.push(id);
                 }
@@ -554,6 +563,7 @@ fn start_move(app: &mut App, clicked: NodeId, start: DV, alt: bool) -> Option<Mo
         ids.push(clicked);
     }
     let mut tx = Tx::new();
+    let mut copy_sources = Vec::new();
     if alt {
         let mut dup = Vec::new();
         // one clip for the whole selection, so connectors between duplicated nodes join the copies
@@ -568,13 +578,14 @@ fn start_move(app: &mut App, clicked: NodeId, start: DV, alt: bool) -> Option<Mo
             }
         }
         if !dup.is_empty() {
+            copy_sources = ids;
             ids = dup;
             app.selection = ids.clone();
         }
     }
     let orig_bbox = union_all(ids.iter().map(|i| world_aabb(&app.doc, *i)))?;
     let targets = snap_targets(app, &ids);
-    Some(MoveState { tx, ids, start, orig_bbox, targets, moved: false, reorder: None })
+    Some(MoveState { copy_sources, tx, ids, start, orig_bbox, targets, moved: false, reorder: None })
 }
 
 fn parent_has_auto_layout(doc: &Document, id: NodeId) -> bool {
@@ -677,7 +688,23 @@ fn update_resize(app: &mut App, r: &mut ResizeState, cur: DV, inp: &Inp) {
                 ns.y = 0.0;
             }
             let t = *t0 * Affine::translate(d.x, if is_line { 0.0 } else { d.y });
-            apply_resize(&mut app.doc, &mut r.tx.ed, *id, ns, t, true);
+            if (inp.mods.command || inp.mods.ctrl) && app.doc.get(*id).is_some_and(|n| n.kind.frame_props().is_some_and(|f| f.auto_layout.is_none())) {
+                if let Some(n) = r.tx.ed.node(&mut app.doc, *id) {
+                    n.transform = t;
+                    n.size = ns;
+                }
+                if let Some(inv) = t.invert() {
+                    let delta = inv * *t0;
+                    let children = app.doc.get(*id).map(|n| n.children.clone()).unwrap_or_default();
+                    for child in children {
+                        if let Some(n) = r.tx.ed.node(&mut app.doc, child) {
+                            n.transform = delta * n.transform;
+                        }
+                    }
+                }
+            } else {
+                apply_resize(&mut app.doc, &mut r.tx.ed, *id, ns, t, true);
+            }
         }
         ResizeKind::Multi { bbox0, nodes } => {
             let ml = sub(mouse, v2(bbox0.x, bbox0.y));
@@ -710,6 +737,44 @@ fn update_resize(app: &mut App, r: &mut ResizeState, cur: DV, inp: &Inp) {
 }
 
 // ------------------------------------------------------------------ release
+// Keep the original bytes available for undo. No image decoding on pointer movement.
+fn crop_resized_image(app: &mut App, tx: &mut Tx, id: NodeId, old: Affine, size: DV) {
+    use desigma_doc::{ImageScaleMode, PaintKind};
+    let Some(n) = app.doc.get(id) else { return };
+    if !matches!(n.kind, NodeKind::Rectangle) || n.locked || desigma_doc::is_linked(n) || size.x <= 0. || size.y <= 0. {
+        return;
+    }
+    let Some(inv) = old.invert() else { return };
+    let relative = inv * n.transform;
+    let (x, y) = (relative.tx, relative.ty);
+    if x < -0.01 || y < -0.01 || x + n.size.x > size.x + 0.01 || y + n.size.y > size.y + 0.01 || n.size == size {
+        return;
+    }
+    let Some((index, paint)) = n.fills.iter().enumerate().rev().find(|(_, p)| p.visible && matches!(p.kind, PaintKind::Image { .. })) else { return };
+    let PaintKind::Image { image_ref, scale_mode } = &paint.kind else { return };
+    if *scale_mode == ImageScaleMode::Tile {
+        return;
+    }
+    let Some(bytes) = app.doc.images.get(image_ref) else { return };
+    let Ok(img) = image::load_from_memory(bytes) else { return };
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    let scale = if *scale_mode == ImageScaleMode::Fit { (size.x / w).min(size.y / h) } else { (size.x / w).max(size.y / h) };
+    let left = ((x - (size.x - w * scale) * 0.5) / scale).round();
+    let top = ((y - (size.y - h * scale) * 0.5) / scale).round();
+    let (cw, ch) = ((n.size.x / scale).round().max(1.) as u32, (n.size.y / scale).round().max(1.) as u32);
+    if left < 0. || top < 0. || left + cw as f32 > w + 1. || top + ch as f32 > h + 1. {
+        return;
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    if img.crop_imm(left as u32, top as u32, cw, ch).write_to(&mut out, image::ImageFormat::Png).is_err() {
+        return;
+    }
+    let key = format!("img-{}", uuid::Uuid::new_v4());
+    app.doc.images.insert(key.clone(), out.into_inner());
+    if let Some(n) = tx.ed.node(&mut app.doc, id) {
+        n.fills[index].kind = PaintKind::Image { image_ref: key, scale_mode: ImageScaleMode::Crop };
+    }
+}
 fn on_release(app: &mut App, rect: ERect, inp: &Inp) {
     let cur = inp.pos.map(|p| app.view.to_page(rect.min, p)).unwrap_or(DV::ZERO);
     let inter = std::mem::take(&mut app.canvas.inter);
@@ -737,6 +802,10 @@ fn on_release(app: &mut App, rect: ERect, inp: &Inp) {
             if m.moved && !m.ids.is_empty() {
                 reparent_after_move(app, &mut m, cur);
             }
+            // Wait until drop so the destination siblings determine the number.
+            if !m.copy_sources.is_empty() {
+                app.number_copied_frames(&mut m.tx, &m.ids);
+            }
             let same_parents = m.ids.iter().zip(&parents).all(|(i, p)| app.doc.get(*i).map(|n| n.parent) == Some(*p));
             if app.motion.enabled && m.moved && same_parents {
                 // Motion mode: the drag keys Position at the playhead.
@@ -745,7 +814,12 @@ fn on_release(app: &mut App, rect: ERect, inp: &Inp) {
                 app.run_tx(m.tx);
             }
         }
-        Interaction::Resize(r) => {
+        Interaction::Resize(mut r) => {
+            if inp.mods.command || inp.mods.ctrl {
+                if let ResizeKind::Single { id, t0, size0, .. } = r.kind {
+                    crop_resized_image(app, &mut r.tx, id, t0, size0);
+                }
+            }
             app.run_tx(r.tx);
         }
         Interaction::Rotate(r) => {
@@ -814,7 +888,10 @@ fn on_release(app: &mut App, rect: ERect, inp: &Inp) {
 }
 
 fn reparent_after_move(app: &mut App, m: &mut MoveState, cur: DV) {
-    let target = create::container_at(&app.doc, app.page, cur, &m.ids);
+    // A short Option-drag must not drop a frame inside its own original.
+    let mut exclude = m.ids.clone();
+    exclude.extend(m.copy_sources.iter().copied().filter(|id| app.doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Frame(_)))));
+    let target = create::container_at(&app.doc, app.page, cur, &exclude);
     let mut touched_parents = Vec::new();
     if let Some(r) = m.reorder.take() {
         // Dropped inside its auto-layout frame: move to the indicated slot.
@@ -876,6 +953,13 @@ fn on_double_click(app: &mut App, rect: ERect, inp: &Inp) {
         }
     }
     if let Some(id) = hit_under(app, page, true) {
+        // Like Figma, a double-click goes one level in: from the selected container to its
+        // child on the way to the layer under the pointer. Leaf actions (text editing, vector
+        // editing) start once the layer itself is selected.
+        if let Some(next) = step_in(app, id) {
+            app.select_only(next);
+            return;
+        }
         let is_text = matches!(app.doc.get(id).map(|n| &n.kind), Some(NodeKind::Text(_)));
         let board_kind = app.doc.get(id).map(|n| &n.kind);
         if is_text {
@@ -900,6 +984,23 @@ fn on_double_click(app: &mut App, rect: ERect, inp: &Inp) {
         } else {
             app.select_only(id);
         }
+    }
+}
+
+/// The child of the single selected layer that leads to `deepest` (the layer under the
+/// pointer), when the selection is one of its ancestors.
+fn step_in(app: &App, deepest: NodeId) -> Option<NodeId> {
+    let [cur] = app.selection.as_slice() else { return None };
+    if *cur == deepest {
+        return None;
+    }
+    let mut id = deepest;
+    loop {
+        let p = app.doc.get(id)?.parent?;
+        if p == *cur {
+            return Some(id);
+        }
+        id = p;
     }
 }
 
@@ -983,7 +1084,7 @@ pub fn prepare_image(bytes: Vec<u8>) -> Result<(Vec<u8>, u32, u32), String> {
     Ok((bytes, w, h))
 }
 
-fn place_image(app: &mut App, page: DV) {
+pub(crate) fn place_image(app: &mut App, page: DV) {
     let exts: Vec<&str> = IMAGE_EXTENSIONS.iter().chain(crate::video::VIDEO_EXTENSIONS.iter()).copied().collect();
     let Some(path) = rfd::FileDialog::new().add_filter("Images and video", &exts).pick_file() else { return };
     let Ok(bytes) = std::fs::read(&path) else {

@@ -134,8 +134,9 @@ fn tab_in_a_text_session_nests_list_items_and_never_moves_egui_focus() {
     s.frame(vec![]);
     assert_eq!(text_of(&s, id).paragraph_lists()[0].map(|i| i.level), Some(0));
     s.key(Key::Escape);
-    // outside a session Tab is left alone
+    // Outside text editing, Tab selects a sibling before egui can move focus.
     let mut raw = tab(Modifiers::NONE);
     s.shell.raw_input_hook(&s.ctx.clone(), &mut raw);
-    assert_eq!(raw.events.len(), 1);
+    assert!(raw.events.is_empty());
+    assert_ne!(s.app().selection, [id]);
 }

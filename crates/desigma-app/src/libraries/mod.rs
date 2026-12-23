@@ -729,6 +729,43 @@ impl App {
 
     // ---------------------------------------------------- go to main
 
+    /// Main components among `roots` (and inside them) that other files of the projects store
+    /// still place through this file's published library, each with how many files use it
+    /// (component spec 06: protection covers the project scope, not only the open file).
+    pub fn library_uses(&self, roots: &[NodeId]) -> Vec<(NodeId, usize)> {
+        let Some(library_id) = self.doc.library.published.as_ref().map(|p| p.library_id.clone()) else { return Vec::new() };
+        let (Some(store), Some(me)) = (self.lib.as_ref(), self.lib_file.as_ref()) else { return Vec::new() };
+        let mut comps: Vec<(NodeId, String)> = Vec::new();
+        for r in roots {
+            self.doc.walk(*r, |n, _| {
+                if matches!(n.kind, NodeKind::Component(_)) {
+                    if let Some(k) = published_key_of(&self.doc, n.id) {
+                        comps.push((n.id, k));
+                    }
+                }
+            });
+        }
+        if comps.is_empty() {
+            return Vec::new();
+        }
+        let mut counts: Vec<(NodeId, usize)> = comps.iter().map(|(c, _)| (*c, 0)).collect();
+        for f in store.all_files().into_iter().filter(|f| f.id != me.id) {
+            let Ok(other) = store.load_file(&f.id) else { continue };
+            // Disabling the library hides it from Assets, but does not remove
+            // existing linked instances in a consumer document.
+            if !other.library.external.values().any(|asset| asset.library_id == library_id) {
+                continue;
+            }
+            for (i, (_, key)) in comps.iter().enumerate() {
+                if uses_library_asset(&other, &library_id, key) {
+                    counts[i].1 += 1;
+                }
+            }
+        }
+        counts.retain(|(_, n)| *n > 0);
+        counts
+    }
+
     /// "Go to main component" for a component copy on the library page: opens
     /// the library's file when it is saved on this device, else previews the
     /// local copy read-only.
@@ -737,29 +774,53 @@ impl App {
             self.libs.preview = Some(comp);
             return;
         };
-        let name = self.doc.get(ext.node.unwrap_or(comp)).map(|n| n.name.clone()).unwrap_or_default();
+        let key = ekey.strip_prefix(&format!("{}/", ext.library_id)).unwrap_or(&ekey).to_owned();
+        let variant = ext.node.filter(|id| *id != comp).and_then(|_| self.doc.get(comp)).map(|n| n.name.clone());
         let index = (!ext.library_id.starts_with(REMOTE_LIBRARY_PREFIX)).then(|| self.library().and_then(|l| l.library_index(&ext.library_id).ok())).flatten();
         // Files of the projects library open through the home store; others by path.
         let home_file = index.as_ref().and_then(|i| i.source_file.clone()).filter(|f| self.lib.as_ref().is_some_and(|l| l.file(f).is_ok()));
         let source = index.and_then(|i| i.source_path).map(PathBuf::from).filter(|p| p.exists());
-        let _ = ekey;
+
         match home_file.map(Ok).or(source.map(Err)) {
             Some(opened) => {
+                if self.has_unsaved_work() || (self.lib_file.is_none() && self.file_path.is_none()) {
+                    self.libs.preview = Some(comp);
+                    self.show_toast("Save this document before opening the source file.", true);
+                    return;
+                }
+                if self.lib_file.is_some() {
+                    if let Err(error) = self.write_library_file(true) {
+                        self.show_toast(error, true);
+                        return;
+                    }
+                }
+                let session = self.document_session.clone();
                 match opened {
                     Ok(file_id) => self.open_library_file(&file_id),
                     Err(path) => self.open_path(path),
                 }
-                let found = self.doc.pages.iter().find_map(|p| {
-                    let mut hit = None;
-                    self.doc.walk(*p, |n, _| {
-                        if hit.is_none() && n.name == name && matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_)) {
-                            hit = Some(n.id);
-                        }
-                    });
-                    hit
+                if self.document_session == session {
+                    return;
+                }
+                // Match the published identity, not a potentially duplicated name.
+                let root = self
+                    .doc
+                    .nodes
+                    .values()
+                    .find(|n| {
+                        matches!(n.kind, NodeKind::ComponentSet(_) | NodeKind::Component(_))
+                            && set_of_variant(&self.doc, n.id).is_none()
+                            && published_key_of(&self.doc, n.id).as_ref() == Some(&key)
+                    })
+                    .map(|n| n.id);
+                let target = root.and_then(|id| match variant {
+                    Some(ref name) => components_of(&self.doc, id).into_iter().find(|c| self.doc.get(*c).is_some_and(|n| n.name == *name)),
+                    None => Some(id),
                 });
-                if let Some(id) = found {
+                if let Some(id) = target {
                     self.go_to_main_component(id);
+                } else {
+                    self.show_toast("The published component or variant is no longer available.", true);
                 }
             }
             None => self.libs.preview = Some(comp),

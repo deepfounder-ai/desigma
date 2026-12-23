@@ -29,6 +29,14 @@ fn home_creates_boards_separately_from_design_files_and_marks_them() {
     let mut s = Sim::with(Options { home: true, library: Some(dir.0.clone()), ..Default::default() });
     // two distinct buttons
     let design = s.rect_of("home-new-file");
+    if cfg!(feature = "design-app") {
+        // The standalone design workspace only offers design files.
+        assert!(s.try_rect_of("home-new-board").is_none());
+        s.click(design.center());
+        assert!(s.app().home.is_none());
+        assert!(!s.app().is_board());
+        return;
+    }
     let board = s.rect_of("home-new-board");
     assert_ne!(design, board);
     s.click(board.center());

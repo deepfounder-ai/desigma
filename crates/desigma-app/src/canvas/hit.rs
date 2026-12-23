@@ -34,13 +34,17 @@ fn section_hit(n: &desigma_doc::Node, local: Vec2, tol: f32) -> bool {
     inside_outer && !inside_inner
 }
 
-/// True if the container kind is "transparent" to clicks: clicking a child
-/// selects the child directly (frames, sections, pages).
-fn selects_through(kind: &NodeKind) -> bool {
-    matches!(
-        kind,
-        NodeKind::Page { .. } | NodeKind::Frame(_) | NodeKind::Section | NodeKind::BoardSection(_) | NodeKind::Component(_) | NodeKind::ComponentSet(_)
-    )
+/// True if a container is "transparent" to clicks, so clicking inside it selects its child:
+/// pages and sections always; frames, components and component sets only at the top level
+/// (directly on the page or in a section), like Figma. Nested frames, groups and instances
+/// are selected as a whole and entered one level per double-click.
+fn selects_through(kind: &NodeKind, parent: &NodeKind) -> bool {
+    let top_level = matches!(parent, NodeKind::Page { .. } | NodeKind::Section | NodeKind::BoardSection(_));
+    match kind {
+        NodeKind::Page { .. } | NodeKind::Section | NodeKind::BoardSection(_) => true,
+        NodeKind::Frame(_) | NodeKind::Component(_) | NodeKind::ComponentSet(_) => top_level,
+        _ => false,
+    }
 }
 
 /// Finds the node under `p` (page space).
@@ -67,7 +71,10 @@ fn connector_hit(doc: &Document, id: NodeId, parent_local: Vec2, tol: f32) -> bo
 #[allow(clippy::too_many_arguments)]
 fn hit_in(doc: &Document, parent: NodeId, parent_world: Affine, p: Vec2, tol: f32, deep: bool, entered: &[NodeId], exclude: &[NodeId]) -> Option<NodeId> {
     let pn = doc.get(parent)?;
-    for &cid in pn.children.iter().rev() {
+    // Topmost first; "first on top" auto layout stacking flips the order.
+    let first_on_top = pn.kind.frame_props().and_then(|f| f.auto_layout).is_some_and(|a| a.reverse_z);
+    let order: Vec<NodeId> = if first_on_top { pn.children.clone() } else { pn.children.iter().rev().copied().collect() };
+    for &cid in order.iter() {
         let Some(n) = doc.get(cid) else { continue };
         if !n.visible || n.locked || exclude.contains(&cid) {
             continue;
@@ -95,7 +102,7 @@ fn hit_in(doc: &Document, parent: NodeId, parent_world: Affine, p: Vec2, tol: f3
             }
         }
         if is_container {
-            let descend = deep || selects_through(&n.kind) || entered.contains(&cid);
+            let descend = deep || selects_through(&n.kind, &pn.kind) || entered.contains(&cid);
             let clips = n.kind.frame_props().map(|f| f.clips_content).unwrap_or(false);
             if descend && (!clips || inside) {
                 if let Some(h) = hit_in(doc, cid, world, p, tol, deep, entered, exclude) {
@@ -116,11 +123,16 @@ fn hit_in(doc: &Document, parent: NodeId, parent_world: Affine, p: Vec2, tol: f3
 /// are selected as a whole; frames only partly covered are entered.
 pub fn marquee_select(doc: &Document, root: NodeId, r: &Rect) -> Vec<NodeId> {
     let mut out = Vec::new();
-    marquee_in(doc, root, r, &mut out);
+    marquee_in(doc, root, r, &mut out, false);
     out
 }
 
-fn marquee_in(doc: &Document, parent: NodeId, r: &Rect, out: &mut Vec<NodeId>) {
+pub fn deep_marquee(doc: &Document, root: NodeId, r: &Rect) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    marquee_in(doc, root, r, &mut out, true);
+    out
+}
+fn marquee_in(doc: &Document, parent: NodeId, r: &Rect, out: &mut Vec<NodeId>, deep: bool) {
     let Some(pn) = doc.get(parent) else { return };
     for &cid in &pn.children {
         let Some(n) = doc.get(cid) else { continue };
@@ -136,12 +148,12 @@ fn marquee_in(doc: &Document, parent: NodeId, r: &Rect, out: &mut Vec<NodeId>) {
         // a marquee takes a section only when it encloses it; otherwise it picks what is inside
         if matches!(n.kind, NodeKind::BoardSection(_)) && !contained {
             if !hidden {
-                marquee_in(doc, cid, r, out);
+                marquee_in(doc, cid, r, out, deep);
             }
             continue;
         }
-        if n.kind.is_container() && selects_through(&n.kind) && !contained && !n.children.is_empty() && !hidden {
-            marquee_in(doc, cid, r, out);
+        if n.kind.is_container() && (deep || selects_through(&n.kind, &pn.kind) && !contained) && !n.children.is_empty() && !hidden {
+            marquee_in(doc, cid, r, out, deep);
         } else {
             out.push(cid);
         }

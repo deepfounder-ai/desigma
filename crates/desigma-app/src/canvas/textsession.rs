@@ -71,6 +71,10 @@ pub enum TextCmd {
     Bold,
     Italic,
     Underline,
+    Strike,
+    Weight(i16),
+    Spacing(f32),
+    Height(f32),
     SizeUp,
     SizeDown,
     List(ListKind),
@@ -583,11 +587,18 @@ pub fn text_command(app: &mut App, cmd: TextCmd) {
 fn style_fn(cmd: TextCmd, sum: Option<&richtext::Summary>) -> impl Fn(&mut TextStyle) {
     let bold = sum.and_then(|s| s.weight).is_some_and(|w| w >= 600);
     let italic = sum.and_then(|s| s.italic) == Some(true);
+    let strike = sum.and_then(|s| s.decoration) == Some(TextDecoration::Strikethrough);
     let underline = sum.and_then(|s| s.decoration) == Some(TextDecoration::Underline);
     move |st: &mut TextStyle| match cmd {
         TextCmd::Bold => st.font_weight = if bold { 400 } else { 700 },
         TextCmd::Italic => st.italic = !italic,
         TextCmd::Underline => st.decoration = if underline { TextDecoration::None } else { TextDecoration::Underline },
+        TextCmd::Strike => st.decoration = if strike { TextDecoration::None } else { TextDecoration::Strikethrough },
+        TextCmd::Weight(d) => st.font_weight = (st.font_weight as i32 + d as i32).clamp(100, 900) as u16,
+        TextCmd::Spacing(d) => st.letter_spacing += d,
+        TextCmd::Height(d) => {
+            st.line_height = desigma_doc::LineHeight::Pixels((richtext::line_height_px(st.line_height, st.font_size).unwrap_or(st.font_size * 1.2) + d).max(1.))
+        }
         TextCmd::SizeUp => st.font_size = (st.font_size + 1.0).min(1000.0),
         TextCmd::SizeDown => st.font_size = (st.font_size - 1.0).max(1.0),
         TextCmd::List(_) => {}
@@ -692,11 +703,63 @@ pub fn text_keys(app: &mut App, ctx: &Context) {
 }
 
 /// Handles one key press; returns false when the session ended.
+pub(crate) fn format_key(app: &mut App, k: egui::Key, m: egui::Modifiers) -> bool {
+    use desigma_doc::TextAlignH;
+    use egui::Key as K;
+    let cmd = m.command || m.ctrl;
+    if app.read_only() || !app.selection.iter().any(|id| app.doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Text(_)))) {
+        return false;
+    }
+    if app.selection.iter().any(|id| app.doc.get(*id).is_some_and(|n| n.locked || desigma_doc::is_linked(n) && !desigma_doc::in_slot(&app.doc, n.id))) {
+        return false;
+    }
+    let delta = if k == K::Comma { -1. } else { 1. };
+    let c = match (cmd, m.alt, m.shift, k) {
+        (true, false, true, K::X) => TextCmd::Strike,
+        (true, false, true, K::U) => {
+            if let [id] = app.selection.as_slice() {
+                let id = *id;
+                finish_text(app, true);
+                app.dialog = Some(crate::home::Dialog::prompt(crate::home::Intent::TextLink(id), "Create link", "https://", "Apply"));
+            }
+            return true;
+        }
+        (true, true, false, K::Comma | K::Period) => TextCmd::Weight((delta * 100.) as i16),
+        (false, true, false, K::Comma | K::Period) => TextCmd::Spacing(delta * 0.1),
+        (false, true, true, K::Comma | K::Period) => TextCmd::Height(delta),
+        (true, true, false, K::L | K::T | K::R | K::J) => {
+            let align = match k {
+                K::L => TextAlignH::Left,
+                K::T => TextAlignH::Center,
+                K::R => TextAlignH::Right,
+                _ => TextAlignH::Justified,
+            };
+            if app.canvas.text.is_some() {
+                base_style(app, |s| s.align_h = align);
+            } else {
+                let ids = app.selection.clone();
+                app.edit_nodes(&ids, |n| {
+                    if let NodeKind::Text(t) = &mut n.kind {
+                        t.style.align_h = align;
+                    }
+                });
+            }
+            return true;
+        }
+        _ => return false,
+    };
+    text_command(app, c);
+    true
+}
+
 fn key_event(app: &mut App, key: egui::Key, m: egui::Modifiers) -> bool {
     use egui::Key as K;
     let ctrl = m.command;
     // an unfinished IME composition owns navigation / editing keys
     if app.canvas.text.as_ref().is_some_and(|s| s.preedit.is_some()) && !matches!(key, K::Escape) {
+        return true;
+    }
+    if format_key(app, key, m) {
         return true;
     }
     match key {

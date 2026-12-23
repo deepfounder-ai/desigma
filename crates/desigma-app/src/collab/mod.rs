@@ -434,6 +434,13 @@ fn local_presence(app: &mut App, local: &Local, peer: u32) -> Presence {
     Presence {
         peer,
         name: app.collab_name(),
+        chat: app
+            .ui
+            .chat_message
+            .as_ref()
+            .filter(|(page, _, until, live)| *live && *page == app.page && *until > app.now)
+            .map(|(_, s, _, _)| s.clone())
+            .unwrap_or_default(),
         page: app.page.0,
         cursor,
         sel: app.selection.iter().map(|i| i.0).collect(),
@@ -790,7 +797,7 @@ pub fn preview(app: &mut App) {
     let first = app.doc.pages.first().and_then(|p| app.doc.get(*p)).and_then(|p| p.children.first().copied()).map(|i| i.0);
     let people = [(1, "Ana", [260.0, 180.0], first.into_iter().collect::<Vec<_>>()), (2, "Boris", [520.0, 340.0], vec![])];
     for (peer, name, cursor, sel) in people {
-        let p = Presence { peer, name: name.into(), page, cursor: Some(cursor), sel, view: [0.0, 0.0, 1.0], gone: false };
+        let p = Presence { peer, name: name.into(), page, cursor: Some(cursor), sel, view: [0.0, 0.0, 1.0], chat: String::new(), gone: false };
         presence::apply(&mut app.collab.remotes, p, 0.0);
     }
 }

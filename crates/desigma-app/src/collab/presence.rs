@@ -19,6 +19,8 @@ pub const EXPIRE: f64 = 12.0;
 pub struct Presence {
     pub peer: u32,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chat: String,
     /// Page node id.
     pub page: u64,
     /// Pointer in page coordinates, None when it is off the canvas.
@@ -33,13 +35,14 @@ pub struct Presence {
 
 impl Presence {
     pub fn gone(peer: u32) -> Self {
-        Self { peer, name: String::new(), page: 0, cursor: None, sel: vec![], view: [0.0, 0.0, 1.0], gone: true }
+        Self { peer, name: String::new(), page: 0, cursor: None, sel: vec![], view: [0.0, 0.0, 1.0], chat: String::new(), gone: true }
     }
 
     /// JSON bytes under the datagram limit: the selection is cut until it fits.
     pub fn encode(&self) -> Vec<u8> {
         let mut p = self.clone();
         p.name = p.name.chars().take(48).collect();
+        p.chat = p.chat.chars().filter(|c| !c.is_control()).take(60).collect();
         loop {
             let bytes = serde_json::to_vec(&p).unwrap_or_default();
             if bytes.len() <= MAX_BYTES || p.sel.is_empty() {
@@ -51,6 +54,7 @@ impl Presence {
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let mut p: Presence = serde_json::from_slice(bytes).ok()?;
+        p.chat = p.chat.chars().filter(|c| !c.is_control()).take(60).collect();
         p.sel.truncate(256);
         p.name = p.name.chars().filter(|c| !c.is_control()).take(48).collect();
         let ok = |v: f32| v.is_finite();
@@ -61,6 +65,7 @@ impl Presence {
     fn same_as(&self, o: &Presence) -> bool {
         let near = |a: f32, b: f32| (a - b).abs() < 0.05;
         self.name == o.name
+            && self.chat == o.chat
             && self.page == o.page
             && self.sel == o.sel
             && near(self.view[0], o.view[0])
@@ -187,16 +192,27 @@ mod tests {
     use super::*;
 
     fn p() -> Presence {
-        Presence { peer: 1, name: "Ann".into(), page: 7, cursor: Some([10.0, 20.0]), sel: vec![1, 2, 3], view: [0.0, 0.0, 1.0], gone: false }
+        Presence {
+            peer: 1,
+            name: "Ann".into(),
+            page: 7,
+            cursor: Some([10.0, 20.0]),
+            sel: vec![1, 2, 3],
+            view: [0.0, 0.0, 1.0],
+            chat: String::new(),
+            gone: false,
+        }
     }
 
     #[test]
     fn roundtrip_and_size_cap() {
         let mut big = p();
+        big.chat = "🟣".repeat(80);
         big.sel = (0..5000u64).map(|i| (3 << 40) + i).collect();
         let bytes = big.encode();
         assert!(bytes.len() <= MAX_BYTES, "{}", bytes.len());
         let back = Presence::decode(&bytes).unwrap();
+        assert_eq!(back.chat, "🟣".repeat(60));
         assert!(!back.sel.is_empty() && back.sel.len() < 5000);
         assert_eq!(Presence::decode(&p().encode()).unwrap(), p());
     }

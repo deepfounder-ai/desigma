@@ -453,3 +453,53 @@ The image is placed in the middle of the view.	图像将放在视图中央。
 selected layers are sent as references.	个所选图层将作为参考图发送。
 Auto	自动
 Generating image…	正在生成图像…
+Source on GitHub	GitHub 上的源代码
+Created component	已创建组件
+Create component set	创建组件集
+Create multiple components	创建多个组件
+Quick insert component	快速插入组件
+Slot removed	已移除插槽
+Converted to slot	已转换为插槽
+Slot contents deleted	已删除插槽内容
+Slot reset	已重置插槽
+Each variant needs a unique combination of values	每个变体都需要唯一的值组合
+A property with this name already exists	已存在同名属性
+Names can't contain = or ,	名称不能包含 = 或 ,
+Instances have custom content in this slot. Click delete again to remove the slot property.	实例在此插槽中有自定义内容。再次点击删除以移除插槽属性。
+Changes pushed to main component	已将更改推送到主组件
+Select layers in the same parent, or choose Create multiple components.	请选择同一父级下的图层，或选择“创建多个组件”。
+Cannot switch without losing custom slot content. Your instance is unchanged.	切换会丢失自定义插槽内容，已保留当前实例。
+Cannot swap. Check for incompatible slots or a circular reference.	无法替换。请检查是否存在不兼容的插槽或循环引用。
+Save your changes and finish sharing before returning.	请先保存更改并结束共享，再返回。
+The original file is unavailable.	原始文件不可用。
+The original instance is no longer available.	原始实例已不可用。
+Save this document before opening the source file.	请先保存此文档，再打开源文件。
+The published component or variant is no longer available.	已发布的组件或变体已不可用。
+Component details	组件详情
+No matching components	没有匹配的组件
+Insert instance	插入实例
+Search components	搜索组件
+View documentation	查看文档
+Drag the preview to place an instance	拖动预览以放置实例
+variant	变体
+variants	变体
+Arc	圆弧
+Start	起始角度
+Sweep	扫过角度
+Inner radius	内半径
+Points	角数
+Ratio	比例
+Sides	边数
+Boolean operation	布尔运算
+Edit vector	编辑矢量
+Image	图像
+Replace…	替换…
+Tile	平铺
+Fit	适应
+Component set	组件集
+Crop	裁剪
+Done	完成
+Original size	原始尺寸
+Enter variant values in order. Rename properties in the component set.	请按顺序输入变体值。如需重命名属性，请在组件集中操作。
+From this file	来自此文件
+Missing component	组件缺失

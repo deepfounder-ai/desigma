@@ -1,4 +1,5 @@
 pub mod assets;
+pub mod comp_dialogs;
 pub mod components;
 pub mod context;
 pub mod effects;

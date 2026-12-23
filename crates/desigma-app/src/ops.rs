@@ -22,6 +22,56 @@ pub enum Align {
     Bottom,
 }
 
+/// Toast when someone tries to delete or hide a layer inside an instance (spec 04,
+/// "Structure protection").
+pub const INNER_LAYER_LOCKED: &str = "This layer is part of a component. Edit the main component to modify its structure.";
+/// Spec 06 toasts for a blocked delete, by what was selected.
+pub const MAIN_IN_USE: &str = "This component is currently used in a design and cannot be deleted.";
+pub const VARIANT_IN_USE: &str = "This variant is used in a design and can't be deleted.";
+pub const SET_IN_USE: &str = "This component set contains variants used in designs and can't be deleted.";
+pub const ICON_IN_USE: &str = "This icon component is used in other components and can't be deleted.";
+pub const SEVERAL_IN_USE: &str = "These components are used in designs and can't be deleted.";
+
+/// Toast when an edit to an instance touched a property its main component sets.
+pub const PROPERTY_LOCKED: &str = "Set by the main component. Only text and icons can be changed on an instance.";
+
+/// A layer of an instance's copy (not the instance itself): owned by the main component.
+pub fn is_inner_instance_layer(n: &Node) -> bool {
+    is_linked(n) && !is_top_instance(n)
+}
+
+/// A layer inside an instance that cannot be removed, hidden or moved out: an inner layer
+/// that is not slot content (slots stay free, spec 02E).
+pub fn is_protected_layer(doc: &Document, n: &Node) -> bool {
+    is_inner_instance_layer(n) && !in_slot(doc, n.id)
+}
+
+/// Toast for a delete of `roots` blocked because the main components in `in_use` still
+/// have instances (spec 06): a component set, a single variant, a nested icon used only
+/// inside other components, or a plain main component.
+pub fn in_use_message(doc: &Document, roots: &[NodeId], in_use: &[(NodeId, usize)]) -> &'static str {
+    let is_set = |id: &NodeId| matches!(doc.get(*id).map(|n| &n.kind), Some(NodeKind::ComponentSet(_)));
+    let in_set = |comp: &NodeId| doc.get(*comp).and_then(|n| n.parent).is_some_and(|p| is_set(&p));
+    if roots.iter().any(|r| is_set(r) && in_use.iter().any(|(c, _)| doc.get(*c).and_then(|n| n.parent) == Some(*r))) {
+        return SET_IN_USE;
+    }
+    match in_use {
+        [(comp, _)] if in_set(comp) => VARIANT_IN_USE,
+        [(comp, _)] => {
+            // Only placed inside other main components (a reused icon): name it as such.
+            let uses = instances_of(doc, *comp);
+            let nested_only = !uses.is_empty()
+                && uses.iter().all(|i| enclosing_component(doc, *i).is_some_and(|c| c != *comp) || doc.get(*i).is_some_and(is_inner_instance_layer));
+            if nested_only {
+                ICON_IN_USE
+            } else {
+                MAIN_IN_USE
+            }
+        }
+        _ => SEVERAL_IN_USE,
+    }
+}
+
 /// Sets size + transform of a node, applying constraints/auto-layout to its
 /// content and fixing ancestors. Shared by canvas resizing and the inspector.
 pub use desigma_engine::apply_resize;
@@ -73,6 +123,15 @@ impl App {
 
     /// Spaces three or more selected layers evenly along their dominant axis.
     pub fn distribute_selection(&mut self) -> bool {
+        self.distribute_axis(None)
+    }
+    pub(crate) fn distribute_axis(&mut self, axis: Option<bool>) -> bool {
+        self.arrange_spacing(axis, false)
+    }
+    pub(crate) fn tidy_selection(&mut self) {
+        self.arrange_spacing(None, true);
+    }
+    fn arrange_spacing(&mut self, axis: Option<bool>, tidy: bool) -> bool {
         let tops = self.top_selection();
         if tops.len() < 3 {
             self.show_toast("Select three or more layers to distribute", false);
@@ -80,7 +139,7 @@ impl App {
         }
         let mut items: Vec<(NodeId, Rect)> = tops.iter().map(|i| (*i, world_aabb(&self.doc, *i))).collect();
         let bb = union_all(items.iter().map(|i| i.1)).unwrap_or_default();
-        let horizontal = bb.w >= bb.h;
+        let horizontal = axis.unwrap_or(bb.w >= bb.h);
         #[allow(clippy::type_complexity)] // pair of fn-pointer axis accessors
         let (start, len): (fn(&Rect) -> f32, fn(&Rect) -> f32) = if horizontal { (|r| r.x, |r| r.w) } else { (|r| r.y, |r| r.h) };
         items.sort_by(|a, b| start(&a.1).partial_cmp(&start(&b.1)).unwrap_or(std::cmp::Ordering::Equal));
@@ -88,11 +147,12 @@ impl App {
         let first = start(&items[0].1);
         let last = start(&items[items.len() - 1].1) + len(&items[items.len() - 1].1);
         let gap = (last - first - total) / (items.len() as f32 - 1.0);
+        let gap = if tidy { gap.max(0.) } else { gap };
         let mut tx = Tx::new();
         let mut cursor = first;
         for (id, r) in &items {
             let d = cursor - start(r);
-            let page_delta = if horizontal { v2(d, 0.0) } else { v2(0.0, d) };
+            let page_delta = if horizontal { v2(d, if tidy { bb.y - r.y } else { 0.0 }) } else { v2(if tidy { bb.x - r.x } else { 0.0 }, d) };
             let dp = delta_to_parent(&self.doc, *id, page_delta);
             if let Some(n) = tx.ed.node(&mut self.doc, *id) {
                 n.transform.tx += dp.x;
@@ -132,11 +192,18 @@ impl App {
             self.changed();
             return true;
         }
-        match tx.commit(&mut self.doc, &mut self.hist) {
-            Ok(changed) => {
+        let mut tx = tx;
+        tx.multi_edit = self.ui.multi_edit;
+        match tx.commit_report(&mut self.doc, &mut self.hist) {
+            Ok(report) => {
+                if report.locked_structure {
+                    self.show_toast(INNER_LAYER_LOCKED, true);
+                } else if report.locked_props > 0 {
+                    self.show_toast(PROPERTY_LOCKED, true);
+                }
                 self.changed();
                 self.sanitize();
-                changed
+                report.changed
             }
             Err(e) => {
                 self.show_toast(format!("Edit failed: {e}"), true);
@@ -177,6 +244,12 @@ impl App {
         let Some(base) = self.scrub.take() else { return };
         let changed: Vec<NodeId> = base.iter().filter(|(id, old)| self.doc.nodes.get(id).is_some_and(|cur| cur != *old)).map(|(id, _)| *id).collect();
         let mut updates: Vec<Command> = changed.iter().filter_map(|id| self.doc.get(*id)).map(|n| Command::Update { node: Box::new(n.clone()) }).collect();
+        if desigma_engine::components::lock_instance_edits(&self.doc, &base, &mut updates) > 0 {
+            self.show_toast(PROPERTY_LOCKED, true);
+        }
+        if self.ui.multi_edit {
+            desigma_engine::components::multi_edit_updates(&self.doc, &base, &mut updates);
+        }
         crate::comp_ops::record_overrides(&self.doc, &base, &mut updates);
         for id in &changed {
             if let (Some(old), Some(cur)) = (base.get(id), self.doc.get_mut(*id)) {
@@ -271,16 +344,29 @@ impl App {
         if tops.is_empty() {
             return;
         }
+        // A main component still used by instances outside the selection stays: deleting it
+        // would leave those instances without a source. Nothing in the selection is removed.
+        let mut in_use = components_in_use(&self.doc, &tops);
+        if in_use.is_empty() {
+            // Other files of the project using this file's published library count too.
+            in_use = self.library_uses(&tops);
+        }
+        if !in_use.is_empty() {
+            self.show_toast(in_use_message(&self.doc, &tops, &in_use), true);
+            return;
+        }
+        // Layers inside an instance belong to the main component: they cannot be removed
+        // or hidden here, only edited at the source.
+        let (inner, tops): (Vec<NodeId>, Vec<NodeId>) = tops.into_iter().partition(|id| self.doc.get(*id).is_some_and(|n| is_protected_layer(&self.doc, n)));
+        if !inner.is_empty() {
+            self.show_toast(INNER_LAYER_LOCKED, true);
+        }
+        if tops.is_empty() {
+            return;
+        }
         let mut tx = Tx::new();
         let mut parents = Vec::new();
         for id in &tops {
-            // Layers inside an instance cannot be removed, only hidden (like Figma).
-            if self.doc.get(*id).is_some_and(|n| is_linked(n) && !is_top_instance(n)) {
-                if let Some(n) = tx.ed.node(&mut self.doc, *id) {
-                    n.visible = false;
-                }
-                continue;
-            }
             if let Some(p) = self.doc.get(*id).and_then(|n| n.parent) {
                 if !parents.contains(&p) {
                     parents.push(p);
@@ -297,6 +383,46 @@ impl App {
         }
         self.run_tx(tx);
         self.selection.clear();
+    }
+
+    /// True when Delete would do nothing for the current selection: every selected layer is
+    /// inside an instance, or a selected main component (or one inside the selection) is
+    /// still used. Menus show Delete disabled in that case (spec 04 and 06).
+    pub fn delete_blocked(&self) -> bool {
+        let tops = self.top_selection();
+        if tops.is_empty() {
+            return false;
+        }
+        tops.iter().all(|id| self.doc.get(*id).is_some_and(|n| is_protected_layer(&self.doc, n))) || !components_in_use(&self.doc, &tops).is_empty()
+    }
+
+    /// Number only the copied roots, never matching descendants or linked instances.
+    /// Reserve names across the entire batch in the same undo step as the insert.
+    pub(crate) fn number_copied_frames(&mut self, tx: &mut Tx, ids: &[NodeId]) {
+        if self.is_board() || self.is_deck() {
+            return;
+        }
+        let mut siblings = std::collections::HashMap::new();
+        for &id in ids {
+            let Some(node) = self.doc.get(id) else { continue };
+            if !matches!(node.kind, NodeKind::Frame(_)) || is_linked(node) {
+                continue;
+            }
+            let Some(parent) = node.parent else { continue };
+            let taken = siblings.entry(parent).or_insert_with(|| {
+                self.doc
+                    .get(parent)
+                    .into_iter()
+                    .flat_map(|p| p.children.iter())
+                    .filter_map(|child| self.doc.get(*child).map(|n| n.name.clone()))
+                    .collect::<std::collections::HashSet<_>>()
+            });
+            let name = clipboard::next_frame_name(&node.name, taken);
+            taken.insert(name.clone());
+            if let Some(copy) = tx.ed.node(&mut self.doc, id) {
+                copy.name = name;
+            }
+        }
     }
 
     pub fn duplicate_selection(&mut self) {
@@ -317,31 +443,40 @@ impl App {
                     root.transform.tx += theme::PASTE_OFFSET;
                     root.transform.ty += theme::PASTE_OFFSET;
                 }
-                root.name = self.doc.get(id).map(|n| n.name.clone()).unwrap_or_default();
                 new_sel.push(root.id);
             }
             if tx.cmd(&mut self.doc, Command::Insert { parent, index, nodes }).is_ok() {
                 layout::relayout_around(&mut self.doc, &mut tx.ed, parent);
             }
         }
+        self.number_copied_frames(&mut tx, &new_sel);
         self.run_tx(tx);
         self.selection = new_sel;
     }
 
     // ------------------------------------------------------------ clipboard
+    fn clipboard_document(&self) -> String {
+        self.lib_file.as_ref().map_or_else(|| self.document_session.clone(), |file| format!("library:{}", file.id))
+    }
+
     pub fn copy_selection(&mut self) -> Option<String> {
         let tops = self.top_selection();
-        let clip = clipboard::capture(&self.doc, &tops)?;
+        let mut clip = clipboard::capture(&self.doc, &tops)?;
+        clip.source_document = Some(self.clipboard_document());
         let json = clipboard::to_json(&clip);
         self.clip = Some(clip);
         self.paste_count = 0;
+        self.pasted_frames = None;
         json
     }
 
     pub fn cut_selection(&mut self) -> Option<String> {
-        let s = self.copy_selection();
+        self.copy_selection()?;
+        let clip = self.clip.as_mut()?;
+        clip.cut = true;
+        let json = clipboard::to_json(clip);
         self.delete_selection();
-        s
+        json
     }
 
     pub fn paste(&mut self, system_text: Option<&str>) {
@@ -357,20 +492,113 @@ impl App {
             return;
         }
         let clip = system_text.and_then(clipboard::from_json).or_else(|| self.clip.clone());
-        let Some(clip) = clip else { return };
-        let parent = self.container_for_insert();
-        let lists = clipboard::instantiate(&mut self.doc, &clip);
+        if let Some(clip) = clip {
+            self.paste_clip(&clip, at, None);
+        }
+    }
+
+    pub(crate) fn paste_selection_at_target(&mut self, replace: bool) {
+        if self.read_only() {
+            return;
+        }
+        let Some(clip) = self.clip.clone() else { return };
+        let targets = self.top_selection();
+        if targets.is_empty() {
+            self.paste_clip(&clip, None, None);
+            return;
+        }
+        if targets.iter().any(|id| self.doc.get(*id).is_none_or(|n| n.locked || is_protected_layer(&self.doc, n)))
+            || replace && (self.delete_blocked() || !self.library_uses(&targets).is_empty())
+        {
+            return;
+        }
+        let Some(bounds) = self.selection_bounds() else { return };
+        let Some(parent) = self.doc.get(targets[0]).and_then(|n| n.parent) else { return };
+        if targets.iter().any(|id| self.doc.get(*id).and_then(|n| n.parent) != Some(parent)) {
+            return;
+        }
+        if replace
+            && clip.roots.iter().any(|r| {
+                targets.iter().any(|t| (*r == *t || self.doc.is_ancestor(*t, *r)) && self.doc.get(*r).is_some_and(|n| matches!(n.kind, NodeKind::Component(_))))
+            })
+        {
+            return;
+        }
+        self.paste_clip(&clip, Some(v2(bounds.x, bounds.y)), Some((parent, if replace { targets } else { vec![] })));
+    }
+    fn paste_clip(&mut self, clip: &clipboard::Clip, at: Option<Vec2>, target: Option<(NodeId, Vec<NodeId>)>) {
+        let mut parent = target.as_ref().map(|(p, _)| *p).unwrap_or_else(|| self.container_for_insert());
+        let destination = self.clipboard_document();
+        let same_document = clip.source_document.as_deref() == Some(destination.as_str());
+        let frames = !self.is_board() && !self.is_deck() && clip.nodes.first().is_some_and(|n| matches!(n.kind, NodeKind::Frame(_)));
+        let repeat = self.pasted_frames.as_ref().is_some_and(|last| {
+            last.destination == destination && last.source == clip.source_document && last.roots == clip.roots && last.copies == self.selection
+        });
+        // Pasting a selected frame (or pasting again on its copy) creates siblings.
+        // An explicitly selected different frame still accepts the paste as a child.
+        if frames && target.is_none() && (repeat || same_document && clip.roots == self.selection) {
+            if let Some(p) = self.selection.first().and_then(|id| self.doc.get(*id)?.parent) {
+                if self.selection.iter().all(|id| self.doc.get(*id).and_then(|n| n.parent) == Some(p)) {
+                    parent = p;
+                }
+            }
+        }
+        if same_document
+            && !clip.cut
+            && clip
+                .roots
+                .iter()
+                .any(|id| self.doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Component(_))) && (*id == parent || self.doc.is_ancestor(*id, parent)))
+        {
+            parent = self.page;
+        }
+        let mut lists = clipboard::instantiate(&mut self.doc, clip);
         let mut tx = Tx::new();
+        for (source, nodes) in clip.roots.iter().zip(&mut lists) {
+            let Some(root) = nodes.first() else { continue };
+            if clip.cut || !matches!(root.kind, NodeKind::Component(_)) {
+                continue;
+            }
+            let transform = root.transform;
+            let key = (clip.source_document.clone().unwrap_or_default(), *source);
+            let existing = if same_document {
+                Some(*source).filter(|id| self.doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Component(_))))
+            } else if clip.source_document.is_some() {
+                self.pasted_components.get(&key).copied().filter(|id| self.doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Component(_))))
+            } else {
+                None
+            };
+            let component = if let Some(id) = existing {
+                id
+            } else {
+                // Across files, retain a private local main component and paste its instance.
+                // Never bind a foreign numeric node ID to an unrelated component in this file.
+                let library = ensure_library_page(&mut self.doc);
+                let id = root.id;
+                let index = self.doc.get(library).map_or(0, |n| n.children.len());
+                let main = std::mem::take(nodes);
+                if tx.cmd(&mut self.doc, Command::Insert { parent: library, index, nodes: main }).is_err() {
+                    continue;
+                }
+                if clip.source_document.is_some() {
+                    self.pasted_components.insert(key, id);
+                }
+                id
+            };
+            if let Command::Insert { nodes: mut instance, .. } = create_instance(&mut self.doc, component, parent, v2(transform.tx, transform.ty)) {
+                instance[0].transform = transform;
+                *nodes = instance;
+            }
+        }
         let mut new_sel = Vec::new();
         let offset = if let Some(point) = at {
             let Some(inverse) = self.doc.world_transform(parent).invert() else { return };
             let target = inverse.apply(point);
-            let origin = lists.iter().filter_map(|nodes| nodes.first())
-                .fold(None::<Vec2>, |origin, node| {
-                    let x = node.transform.tx;
-                    let y = node.transform.ty;
-                    Some(origin.map_or(v2(x, y), |point| v2(point.x.min(x), point.y.min(y))))
-                });
+            let origin = lists.iter().filter_map(|nodes| nodes.first()).fold(None::<Vec2>, |origin, node| {
+                let x = node.transform.tx;
+                let y = node.transform.ty;
+                Some(origin.map_or(v2(x, y), |point| v2(point.x.min(x), point.y.min(y))))
+            });
             origin.map_or(Vec2::ZERO, |point| v2(target.x - point.x, target.y - point.y))
         } else {
             let offset = theme::PASTE_OFFSET * self.paste_count as f32;
@@ -387,9 +615,26 @@ impl App {
                 new_sel.push(root);
             }
         }
+        if let Some((_, remove)) = target {
+            if new_sel.len() != clip.roots.len() || new_sel.is_empty() || !components_in_use(&self.doc, &remove).is_empty() {
+                tx.cancel(&mut self.doc);
+                return;
+            }
+            for id in remove {
+                if tx.cmd(&mut self.doc, Command::Remove { id }).is_err() {
+                    tx.cancel(&mut self.doc);
+                    return;
+                }
+            }
+        }
         layout::relayout_around(&mut self.doc, &mut tx.ed, parent);
-        self.paste_count += 1;
+        if !clip.cut || repeat {
+            self.number_copied_frames(&mut tx, &new_sel);
+        }
         if self.run_tx(tx) {
+            self.paste_count += 1;
+            self.pasted_frames =
+                frames.then(|| clipboard::FramePaste { destination, source: clip.source_document.clone(), roots: clip.roots.clone(), copies: new_sel.clone() });
             self.selection = new_sel;
             if cfg!(feature = "design-app") && self.canvas_rect.width() > 0.0 && self.canvas_rect.height() > 0.0 {
                 if let Some(bounds) = self.selection_bounds() {
@@ -406,7 +651,7 @@ impl App {
     // ------------------------------------------------------------ grouping
     /// Wraps `ids` (all siblings, in desired child order) into a new group or
     /// frame; returns the container id.
-    fn wrap_in_container(&mut self, tx: &mut Tx, ids: &[NodeId], frame: bool) -> Option<NodeId> {
+    pub(crate) fn wrap_in_container(&mut self, tx: &mut Tx, ids: &[NodeId], frame: bool) -> Option<NodeId> {
         let kind = if frame { NodeKind::Frame(FrameProps::default()) } else { NodeKind::Group };
         self.wrap_in_kind(tx, ids, kind)
     }
@@ -505,6 +750,116 @@ impl App {
 
     /// Shift+A: wraps the selection in an auto-layout frame, or toggles
     /// auto-layout on a selected frame.
+    /// Layout "Flow" of the selected frame, as in Figma's Layout section: 0 freeform (no auto
+    /// layout), 1 vertical, 2 horizontal, 3 grid (wrapping rows). Switching between flows keeps
+    /// the frame's spacing and padding; turning flow on starts from the auto-layout defaults.
+    /// Header type switcher: 0 Frame, 1 Group, 2 Section (top-level only). Children stay.
+    pub fn convert_layer_kind(&mut self, id: NodeId, to: usize) {
+        let Some(n) = self.doc.get(id) else { return };
+        let top_level = n.parent.is_some_and(|p| self.doc.pages.contains(&p));
+        let same = matches!((to, &n.kind), (0, NodeKind::Frame(_)) | (1, NodeKind::Group) | (2, NodeKind::Section));
+        if same || (to == 2 && !top_level) || (to == 1 && n.children.is_empty()) {
+            return;
+        }
+        self.edit_nodes(&[id], |n| {
+            n.kind = match to {
+                0 => NodeKind::Frame(FrameProps { clips_content: true, ..Default::default() }),
+                1 => NodeKind::Group,
+                _ => NodeKind::Section,
+            };
+        });
+    }
+
+    pub fn set_flow(&mut self, flow: usize) {
+        let [id] = self.selection.as_slice() else { return };
+        let id = *id;
+        let mut tx = Tx::new();
+        if let Some(fp) = tx.ed.node(&mut self.doc, id).and_then(|n| n.kind.frame_props_mut()) {
+            if flow == 0 {
+                fp.auto_layout = None;
+            } else {
+                let mut al = fp.auto_layout.unwrap_or(AutoLayout {
+                    item_spacing: theme::AUTO_LAYOUT_SPACING,
+                    padding: [theme::AUTO_LAYOUT_PADDING; 4],
+                    primary_sizing: Sizing::Hug,
+                    counter_sizing: Sizing::Hug,
+                    ..Default::default()
+                });
+                match flow {
+                    1 => {
+                        al.direction = LayoutDirection::Vertical;
+                        al.wrap = false;
+                    }
+                    2 => {
+                        al.direction = LayoutDirection::Horizontal;
+                        al.wrap = false;
+                    }
+                    _ => {
+                        al.direction = LayoutDirection::Horizontal;
+                        al.wrap = true;
+                        al.primary_sizing = Sizing::Fixed;
+                    }
+                }
+                fp.auto_layout = Some(al);
+            }
+        }
+        layout::relayout_around(&mut self.doc, &mut tx.ed, id);
+        self.run_tx(tx);
+    }
+
+    /// "Resize to fit" (Figma): shrinks or grows a frame to the bounds of its children,
+    /// keeping every child where it is on the canvas. An auto-layout frame hugs its content.
+    pub fn resize_to_fit(&mut self, id: NodeId) {
+        self.resize_many_to_fit(&[id]);
+    }
+
+    pub fn resize_many_to_fit(&mut self, ids: &[NodeId]) {
+        let mut tx = Tx::new();
+        for &id in ids {
+            self.fit_in(&mut tx, id);
+        }
+        self.run_tx(tx);
+    }
+
+    fn fit_in(&mut self, tx: &mut Tx, id: NodeId) {
+        let Some(n) = self.doc.get(id).cloned() else { return };
+        if n.children.is_empty() || (n.kind.frame_props().is_none() && !matches!(n.kind, NodeKind::Section)) || (is_linked(&n) && !in_slot(&self.doc, id)) {
+            return;
+        }
+        if n.kind.frame_props().is_some_and(|f| f.auto_layout.is_some()) {
+            if let Some(n) = tx.ed.node(&mut self.doc, id) {
+                if let Some(al) = n.kind.frame_props_mut().and_then(|f| f.auto_layout.as_mut()) {
+                    al.primary_sizing = Sizing::Hug;
+                    al.counter_sizing = Sizing::Hug;
+                }
+            }
+            layout::relayout_around(&mut self.doc, &mut tx.ed, id);
+            return;
+        }
+        let (mut lo, mut hi) = (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN));
+        for c in &n.children {
+            let Some(k) = self.doc.get(*c) else { continue };
+            for p in [Vec2::new(0.0, 0.0), Vec2::new(k.size.x, 0.0), Vec2::new(0.0, k.size.y), k.size] {
+                let q = k.transform.apply(p);
+                lo = Vec2::new(lo.x.min(q.x), lo.y.min(q.y));
+                hi = Vec2::new(hi.x.max(q.x), hi.y.max(q.y));
+            }
+        }
+        if lo.x > hi.x || lo.y > hi.y {
+            return;
+        }
+        for c in &n.children {
+            if let Some(k) = tx.ed.node(&mut self.doc, *c) {
+                k.transform = Affine::translate(-lo.x, -lo.y) * k.transform;
+            }
+        }
+        if let Some(f) = tx.ed.node(&mut self.doc, id) {
+            f.transform = f.transform * Affine::translate(lo.x, lo.y);
+            f.size = Vec2::new(hi.x - lo.x, hi.y - lo.y);
+        }
+        layout::relayout_up(&mut self.doc, &mut tx.ed, id);
+    }
+
     pub fn toggle_auto_layout(&mut self) {
         let tops = self.same_parent_tops();
         if tops.is_empty() {
@@ -673,16 +1028,43 @@ impl App {
     }
 
     // ------------------------------------------------------------ naming / flags
+    pub(crate) fn can_rename(&self, id: NodeId) -> bool {
+        !self.read_only() && self.doc.get(id).is_some_and(|n| !n.locked) && !desigma_doc::instance_name_locked(&self.doc, id)
+    }
+
     pub fn rename(&mut self, id: NodeId, name: &str) {
         let name = name.trim().to_string();
-        if name.is_empty() {
+        if name.is_empty() || !self.can_rename(id) || self.doc.get(id).is_none_or(|n| n.name == name) {
+            return;
+        }
+        if desigma_doc::set_of_variant(&self.doc, id).is_some() {
+            if let Some(cmd) = desigma_doc::rename_variant_layer(&self.doc, id, &name) {
+                let mut tx = Tx::new();
+                if tx.cmd(&mut self.doc, cmd).is_ok() {
+                    self.run_tx(tx);
+                }
+            } else {
+                self.show_toast("Enter variant values in order. Rename properties in the component set.", true);
+            }
             return;
         }
         self.edit_nodes(&[id], |n| n.name = name.clone());
     }
 
     pub fn toggle_visible(&mut self, id: NodeId) {
-        self.edit_nodes(&[id], |n| n.visible = !n.visible);
+        self.toggle_visible_many(&[id]);
+    }
+
+    /// Show / hide for each of `ids`. Layers inside an instance are skipped with a toast:
+    /// their visibility is set by the main component (or a boolean property).
+    pub fn toggle_visible_many(&mut self, ids: &[NodeId]) {
+        let (inner, ids): (Vec<NodeId>, Vec<NodeId>) = ids.iter().copied().partition(|id| self.doc.get(*id).is_some_and(|n| is_protected_layer(&self.doc, n)));
+        if !inner.is_empty() {
+            self.show_toast(INNER_LAYER_LOCKED, true);
+        }
+        if !ids.is_empty() {
+            self.edit_nodes(&ids, |n| n.visible = !n.visible);
+        }
     }
 
     pub fn toggle_lock(&mut self, id: NodeId) {
@@ -817,6 +1199,7 @@ impl App {
 
     // ------------------------------------------------------------ files
     pub fn replace_document(&mut self, doc: Document, path: Option<PathBuf>) {
+        self.ai_cancel();
         crate::decks::ui::flush_notes(self);
         self.end_collab();
         self.stop_plugin();
@@ -829,6 +1212,17 @@ impl App {
         io::ensure_page(&mut doc);
         self.page = doc.pages[0];
         self.doc = doc;
+        self.document_session = uuid::Uuid::new_v4().to_string();
+        self.ui.opacity_key = None;
+        self.ui.picking_color = false;
+        self.ui.annotating = false;
+        self.ui.copied_appearance = None;
+        self.ui.return_to = None;
+        self.ui.confirm_delete_prop = None;
+        self.ui.comp_dialog = None;
+        self.ui.quick_insert = None;
+        self.assets = Default::default();
+        self.pasted_components.clear();
         self.decks = Default::default();
         self.hist = History::default();
         self.history.reset();
@@ -1209,5 +1603,38 @@ mod tests {
         assert_eq!(world_aabb(&app.doc, ids[1]).x, 60.0);
         app.selection = ids[..2].to_vec();
         assert!(!app.distribute_selection(), "needs three layers");
+    }
+    #[test]
+    fn frame_copy_naming_batch_cut_nested_and_padding() {
+        let (mut app, _) = app_with_rects();
+        let mut ids = vec![];
+        for name in ["Frame 1", "Frame 2", "Checkout", "Item009"] {
+            let id = app.doc.alloc_id();
+            let mut n = Node::frame(id, Rect::new(0., 0., 120., 90.));
+            n.name = name.into();
+            app.doc.insert(app.page, n).unwrap();
+            ids.push(id);
+        }
+        let child = app.doc.alloc_id();
+        let mut inner = Node::frame(child, Rect::new(0., 0., 12., 9.));
+        inner.name = "Frame 1".into();
+        app.doc.insert(ids[0], inner).unwrap();
+        app.selection = ids.clone();
+        app.duplicate_selection();
+        let names: Vec<_> = app.selection.iter().map(|id| app.doc.get(*id).unwrap().name.as_str()).collect();
+        assert_eq!(names, ["Frame 3", "Frame 4", "Checkout 2", "Item010"]);
+        let copy = app.doc.get(app.selection[0]).unwrap();
+        assert_eq!(app.doc.get(copy.children[0]).unwrap().name, "Frame 1");
+        app.select_only(ids[2]);
+        let text = app.cut_selection().unwrap();
+        app.paste(Some(&text));
+        assert_eq!(app.doc.get(app.selection[0]).unwrap().name, "Checkout");
+        app.select_only(ids[0]);
+        let text = app.copy_selection().unwrap();
+        app.select_only(ids[1]);
+        app.paste(Some(&text));
+        let nested = app.doc.get(app.selection[0]).unwrap();
+        assert_eq!(nested.name, "Frame 2");
+        assert_eq!(nested.parent, Some(ids[1]));
     }
 }

@@ -467,8 +467,52 @@ fn shared_libraries_follow_the_projects_library_root_and_open_its_files() {
         snap.assets.iter().find(|x| x.name == "Primary button").unwrap().key.clone()
     };
     let inst = s.shell.app.drop_library_asset(&lib_id, &key, desigma_doc::Vec2::new(40.0, 40.0)).unwrap();
-    s.shell.app.go_to_main(inst);
+    let consumer = s.app().lib_file.as_ref().unwrap().id.clone();
+    let page = s.app().page;
+    s.shell.app.selection = vec![inst];
+    s.shell.app.go_to_main_with_return();
     assert_eq!(s.app().lib_file.as_ref().unwrap().id, home_file);
-    assert!(!s.app().selection.is_empty(), "the main component is selected");
+    assert_eq!(s.app().selection, vec![s.by_name("Primary button")]);
+    s.shell.app.return_to_instance();
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, consumer);
+    assert_eq!(s.app().page, page);
+    assert_eq!(s.app().selection, vec![inst]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_main_component_placed_in_another_project_file_cannot_be_deleted() {
+    let root = tmp("crossfile");
+    let mut s = Sim::with(Options { library: Some(root.clone()), ..Default::default() });
+    let home_file = s.app().lib.as_ref().unwrap().all_files()[0].id.clone();
+    s.shell.app.open_library_file(&home_file);
+    assert!(s.shell.app.publish_file());
+    let lib_id = s.app().doc.library.published.clone().unwrap().library_id;
+    s.shell.app.flush_autosave();
+
+    // A second file of the project places "Primary button" from the library.
+    s.shell.app.new_library_file(None);
+    s.shell.app.set_library_enabled(&lib_id, true);
+    let key = {
+        let snap = s.shell.app.latest_snapshot(&lib_id).unwrap();
+        snap.assets.iter().find(|x| x.name == "Primary button").unwrap().key.clone()
+    };
+    s.shell.app.drop_library_asset(&lib_id, &key, desigma_doc::Vec2::new(40.0, 40.0)).unwrap();
+    s.shell.app.flush_autosave();
+
+    // Hiding a library does not detach instances placed earlier.
+    s.shell.app.set_library_enabled(&lib_id, false);
+    s.shell.app.flush_autosave();
+    // Back in the library file, with every local instance gone, the main is still in use.
+    s.shell.app.open_library_file(&home_file);
+    let main = s.by_name("Primary button");
+    let locals: Vec<_> = desigma_doc::instances_of(&s.app().doc, main).into_iter().filter(|i| desigma_doc::instance_root_of(&s.app().doc, *i) == Some(*i)).collect();
+    s.shell.app.selection = locals;
+    s.key(Key::Delete);
+    assert!(desigma_doc::instances_of(&s.app().doc, main).is_empty());
+    s.shell.app.selection = vec![main];
+    s.key(Key::Delete);
+    assert!(s.app().doc.get(main).is_some(), "used by another file of the project");
+    assert_eq!(s.app().toast.as_ref().map(|t| t.text.as_str()), Some(crate::ops::MAIN_IN_USE));
     let _ = std::fs::remove_dir_all(root);
 }

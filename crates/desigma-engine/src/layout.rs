@@ -6,9 +6,7 @@
 
 use crate::edit::Edit;
 use crate::util::{aabb_of, rect_corners, v2};
-use desigma_doc::{
-    resolve_node, AutoLayout, Constraint, Document, LayoutAlign, LayoutDirection, NodeId, NodeKind, Rect, Sizing, TextAutoResize, TextProps, Vec2,
-};
+use desigma_doc::{resolve_node, AutoLayout, Constraint, Document, LayoutAlign, LayoutDirection, NodeId, NodeKind, Rect, Sizing, TextAutoResize, TextProps, Vec2};
 
 /// One participating child, as seen by the solver.
 #[derive(Clone, Copy, Debug)]
@@ -19,6 +17,16 @@ pub struct ChildIn {
     /// Stretches along the counter axis.
     pub cross_fill: bool,
     pub grow: f32,
+    /// Min / max along the primary axis, then the counter axis (Figma min/max width & height).
+    pub min_main: Option<f32>,
+    pub max_main: Option<f32>,
+    pub min_cross: Option<f32>,
+    pub max_cross: Option<f32>,
+}
+
+fn clamp_opt(v: f32, lo: Option<f32>, hi: Option<f32>) -> f32 {
+    let v = hi.map_or(v, |h| v.min(h));
+    lo.map_or(v, |l| v.max(l))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -138,11 +146,8 @@ pub fn compute(al: &AutoLayout, frame: Vec2, kids: &[ChildIn]) -> LayoutOut {
             .iter()
             .map(|i| {
                 let kid = &kids[*i];
-                if kid.main_fill && !al.wrap && !hug_main && weight > 0.0 {
-                    free_for_fill * fill_weight(kid) / weight
-                } else {
-                    ax.main(kid.size)
-                }
+                let m = if kid.main_fill && !al.wrap && !hug_main && weight > 0.0 { free_for_fill * fill_weight(kid) / weight } else { ax.main(kid.size) };
+                clamp_opt(m, kid.min_main, kid.max_main)
             })
             .collect();
         let sum_main: f32 = mains.iter().sum();
@@ -156,7 +161,7 @@ pub fn compute(al: &AutoLayout, frame: Vec2, kids: &[ChildIn]) -> LayoutOut {
         for (j, i) in line.iter().enumerate() {
             let kid = &kids[*i];
             let m = mains[j];
-            let c = if kid.cross_fill { line_cross[li] } else { ax.cross(kid.size) };
+            let c = clamp_opt(if kid.cross_fill { line_cross[li] } else { ax.cross(kid.size) }, kid.min_cross, kid.max_cross);
             let off = match al.counter_align {
                 LayoutAlign::Center => (line_cross[li] - c) / 2.0,
                 LayoutAlign::End => line_cross[li] - c,
@@ -199,17 +204,34 @@ fn child_in(doc: &Document, id: NodeId, horiz: bool) -> ChildIn {
     let n = &*resolve_node(doc, doc.get(id).unwrap());
     let lc = n.layout_child;
     let (main_s, cross_s) = if horiz { (lc.horizontal, lc.vertical) } else { (lc.vertical, lc.horizontal) };
-    ChildIn { size: n.size, main_fill: main_s == Sizing::Fill || lc.grow > 0.0, cross_fill: cross_s == Sizing::Fill, grow: lc.grow }
+    let (min_main, max_main, min_cross, max_cross) = if horiz { (lc.min_w, lc.max_w, lc.min_h, lc.max_h) } else { (lc.min_h, lc.max_h, lc.min_w, lc.max_w) };
+    ChildIn {
+        size: n.size,
+        main_fill: main_s == Sizing::Fill || lc.grow > 0.0,
+        cross_fill: cross_s == Sizing::Fill,
+        grow: lc.grow,
+        min_main,
+        max_main,
+        min_cross,
+        max_cross,
+    }
 }
 
 /// Lays out `id` and every container below it (children first so hugging
 /// sizes bubble up), writing through `ed`.
 pub fn layout_node(doc: &mut Document, ed: &mut Edit, id: NodeId) {
+    layout_node_except(doc, ed, id, &[]);
+}
+
+fn layout_node_except(doc: &mut Document, ed: &mut Edit, id: NodeId, preserved: &[NodeId]) {
+    if preserved.contains(&id) {
+        return;
+    }
     let Some(n) = doc.get(id) else { return };
     let children = n.children.clone();
     for c in &children {
         if doc.get(*c).map(|k| k.kind.is_container()).unwrap_or(false) {
-            layout_node(doc, ed, *c);
+            layout_node_except(doc, ed, *c, preserved);
         }
     }
     if matches!(doc.get(id).map(|n| &n.kind), Some(NodeKind::Group)) {
@@ -221,13 +243,31 @@ pub fn layout_node(doc: &mut Document, ed: &mut Edit, id: NodeId) {
         return;
     }
     // gap / padding bound to variables count with the value of the mode in effect
-    let Some(al) = doc.get(id).map(|n| resolve_node(doc, n)).and_then(|n| n.kind.frame_props().and_then(|f| f.auto_layout)) else { return };
+    let Some(mut al) = doc.get(id).map(|n| resolve_node(doc, n)).and_then(|n| n.kind.frame_props().and_then(|f| f.auto_layout)) else { return };
+    // "Strokes included in layout": an inside / centre stroke adds to the padding.
+    if al.stroke_included {
+        if let Some(st) = doc.get(id).map(|n| n.stroke.clone()).filter(|s| !s.paints.is_empty()) {
+            let w = match st.align {
+                desigma_doc::StrokeAlign::Inside => st.weight,
+                desigma_doc::StrokeAlign::Center => st.weight / 2.0,
+                _ => 0.0,
+            };
+            let sides = st.side_weights.map(|s| s.map(|x| x * w / st.weight.max(1e-3))).unwrap_or([w; 4]);
+            for (p, w) in al.padding.iter_mut().zip(sides) {
+                *p += w;
+            }
+        }
+    }
     let horiz = al.direction == LayoutDirection::Horizontal;
     let ids: Vec<NodeId> =
         children.iter().copied().filter(|c| doc.get(*c).map(|k| resolve_node(doc, k).visible && !k.layout_child.absolute).unwrap_or(false)).collect();
     let kids: Vec<ChildIn> = ids.iter().map(|c| child_in(doc, *c, horiz)).collect();
     let frame_size = doc.get(id).unwrap().size;
-    let out = compute(&al, frame_size, &kids);
+    let mut out = compute(&al, frame_size, &kids);
+    // The frame's own min / max width and height bound its hugging size.
+    if let Some(lc) = doc.get(id).map(|n| n.layout_child) {
+        out.frame = v2(clamp_opt(out.frame.x, lc.min_w, lc.max_w), clamp_opt(out.frame.y, lc.min_h, lc.max_h));
+    }
     if out.frame != frame_size {
         if let Some(n) = ed.node(doc, id) {
             n.size = out.frame;
@@ -246,7 +286,7 @@ pub fn layout_node(doc: &mut Document, ed: &mut Edit, id: NodeId) {
             }
         }
         if size_changed && doc.get(*cid).map(|n| n.kind.is_container()).unwrap_or(false) {
-            layout_node(doc, ed, *cid);
+            layout_node_except(doc, ed, *cid, preserved);
         }
     }
 }
@@ -285,6 +325,10 @@ pub fn fit_group(doc: &mut Document, ed: &mut Edit, id: NodeId) {
 
 /// After any edit on `start`, re-run layout/fit on its ancestors.
 pub fn relayout_up(doc: &mut Document, ed: &mut Edit, start: NodeId) {
+    relayout_up_except(doc, ed, start, &[]);
+}
+
+fn relayout_up_except(doc: &mut Document, ed: &mut Edit, start: NodeId, preserved: &[NodeId]) {
     // on a board, connectors follow the moved node live (every move, resize and rotate comes through here)
     crate::connect::reroute_touched(doc, ed);
     let mut cur = doc.get(start).and_then(|n| n.parent);
@@ -297,7 +341,7 @@ pub fn relayout_up(doc: &mut Document, ed: &mut Edit, start: NodeId) {
         if is_group {
             fit_group(doc, ed, p);
         } else if is_al {
-            layout_node(doc, ed, p);
+            layout_node_except(doc, ed, p, preserved);
         }
         cur = doc.get(p).and_then(|n| n.parent);
     }
@@ -307,6 +351,12 @@ pub fn relayout_up(doc: &mut Document, ed: &mut Edit, start: NodeId) {
 pub fn relayout_around(doc: &mut Document, ed: &mut Edit, id: NodeId) {
     layout_node(doc, ed, id);
     relayout_up(doc, ed, id);
+}
+
+/// Lays out the destination while retaining the existing layout inside the given roots.
+pub fn relayout_around_preserving(doc: &mut Document, ed: &mut Edit, id: NodeId, preserved: &[NodeId]) {
+    layout_node_except(doc, ed, id, preserved);
+    relayout_up_except(doc, ed, id, preserved);
 }
 
 /// Applies children constraints when a (non auto-layout) frame is resized.
@@ -372,7 +422,7 @@ mod tests {
     use desigma_doc::{FrameProps, Node};
 
     fn kid(w: f32, h: f32) -> ChildIn {
-        ChildIn { size: v2(w, h), main_fill: false, cross_fill: false, grow: 0.0 }
+        ChildIn { size: v2(w, h), main_fill: false, cross_fill: false, grow: 0.0, min_main: None, max_main: None, min_cross: None, max_cross: None }
     }
     fn al() -> AutoLayout {
         AutoLayout { item_spacing: 10.0, padding: [5.0, 5.0, 5.0, 5.0], ..Default::default() }
@@ -384,6 +434,20 @@ mod tests {
         assert_eq!(out.rects[0], Rect::new(5.0, 5.0, 50.0, 20.0));
         assert_eq!(out.rects[1], Rect::new(65.0, 5.0, 30.0, 40.0));
         assert_eq!(out.frame, v2(300.0, 100.0));
+    }
+
+    #[test]
+    fn min_max_bound_fill_children() {
+        let a = al();
+        let mut k = kid(10.0, 10.0);
+        k.main_fill = true;
+        k.max_main = Some(40.0);
+        let out = compute(&a, v2(200.0, 50.0), &[k, kid(20.0, 10.0)]);
+        assert_eq!(out.rects[0].w, 40.0);
+        let mut k = kid(10.0, 10.0);
+        k.min_cross = Some(30.0);
+        let out = compute(&a, v2(200.0, 50.0), &[k]);
+        assert_eq!(out.rects[0].h, 30.0);
     }
 
     #[test]

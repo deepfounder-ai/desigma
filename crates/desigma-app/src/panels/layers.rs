@@ -41,6 +41,7 @@ pub struct LayersState {
     pub drop: Option<Drop>,
     pub last_sel: Vec<NodeId>,
     pub anchor: Option<NodeId>,
+    last_clicked_row: Option<NodeId>,
     /// Name filter (the header's search icon): shown, its text, and a focus request.
     pub filter_open: bool,
     pub filter: String,
@@ -70,7 +71,9 @@ pub fn flatten(doc: &Document, page: NodeId, expanded: &HashSet<NodeId>) -> Vec<
         }
         for c in n.children.iter().rev() {
             let Some(cn) = doc.get(*c) else { continue };
-            let has = !cn.children.is_empty() && !matches!(cn.kind, NodeKind::Table(_));
+            // "Simplify all instances": the instance is listed without its inner layers.
+            let simplified = matches!(cn.kind, NodeKind::Instance { .. }) && desigma_doc::is_top_instance(cn) && desigma_doc::instance_is_simplified(doc, *c);
+            let has = !cn.children.is_empty() && !matches!(cn.kind, NodeKind::Table(_)) && !simplified;
             out.push(Row { id: *c, depth, has_children: has });
             if has && expanded.contains(c) {
                 rec(doc, *c, depth + 1, expanded, out);
@@ -164,9 +167,76 @@ pub(crate) fn kind_icon(k: &NodeKind) -> Icon {
     }
 }
 
-fn is_component_like(n: &desigma_doc::Node) -> bool {
-    // Components, instances and every layer inside an instance read as purple.
-    matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_) | NodeKind::Instance { .. }) || n.component.source.is_some()
+pub(crate) fn is_image(n: &desigma_doc::Node) -> bool {
+    matches!(n.kind, NodeKind::Rectangle) && n.fills.iter().any(|paint| matches!(paint.kind, desigma_doc::PaintKind::Image { .. }))
+}
+
+pub(crate) fn paint_node_icon(p: &egui::Painter, n: &desigma_doc::Node, center: Pos2, color: egui::Color32) {
+    if matches!(n.kind, NodeKind::Component(_)) {
+        let d = Vec2::new(0., 6.);
+        let h = Vec2::new(6., 0.);
+        p.add(egui::Shape::convex_polygon(vec![center - d, center + h, center + d, center - h], color, Stroke::NONE));
+        return;
+    }
+    let icon = match &n.kind {
+        NodeKind::Rectangle if is_image(n) => Icon::Image,
+        NodeKind::Frame(fp) if fp.auto_layout.is_some() => match fp.auto_layout.unwrap().direction {
+            desigma_doc::LayoutDirection::Horizontal => Icon::DirHorizontal,
+            desigma_doc::LayoutDirection::Vertical => Icon::DirVertical,
+        },
+        k => kind_icon(k),
+    };
+    paint_layer_icon(p, icon, center, color);
+}
+
+fn paint_layer_icon(p: &egui::Painter, icon: Icon, center: Pos2, color: egui::Color32) {
+    let glyph = icons::glyph_rect(center, theme::LAYER_ICON_SIZE, p.ctx().pixels_per_point());
+    let point = |x: f32, y: f32| glyph.min + Vec2::new(x, y) * (glyph.width() / 16.0);
+    let stroke = Stroke::new(1.25, color);
+    match icon {
+        Icon::DirHorizontal | Icon::DirVertical => {
+            let pt = |x, y| if matches!(icon, Icon::DirHorizontal) { point(x, y) } else { point(y, x) };
+            for (x, end) in [(3., 13.), (9.5, 9.)] {
+                p.rect_stroke(Rect::from_two_pos(pt(x, 3.), pt(x + 3.5, end)), 0.6, Stroke::new(1., color), StrokeKind::Inside);
+            }
+        }
+        Icon::Frame => {
+            for n in [5.5, 10.5] {
+                p.line_segment([point(n, 2.5), point(n, 13.5)], stroke);
+                p.line_segment([point(2.5, n), point(13.5, n)], stroke);
+            }
+        }
+        Icon::Text => {
+            p.line_segment([point(3.0, 3.0), point(13.0, 3.0)], stroke);
+            p.line_segment([point(8.0, 3.0), point(8.0, 13.0)], stroke);
+            p.line_segment([point(6.0, 13.0), point(10.0, 13.0)], stroke);
+        }
+        _ => icons::paint(p, icon, center, theme::LAYER_ICON_SIZE, color),
+    }
+}
+
+pub(crate) fn begin_rename(app: &mut App) {
+    let [id] = app.selection.as_slice() else { return };
+    let id = *id;
+    if !app.can_rename(id) {
+        return;
+    }
+    app.ui.left_collapsed = false;
+    if app.ui.rail == Some(crate::app::RailItem::Assets) {
+        app.ui.rail = None;
+    }
+    app.find.open = false;
+    if app.layers.filter_open && !visible_rows(app).iter().any(|r| r.id == id) {
+        app.layers.filter_open = false;
+    }
+    app.layers.last_sel.clear();
+    app.layers.renaming = Some(id);
+    app.layers.rename_started = false;
+    app.layers.rename_seen = false;
+}
+
+pub(crate) fn is_component_like(n: &desigma_doc::Node) -> bool {
+    matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_) | NodeKind::Instance { .. })
 }
 
 /// The rows to show: the whole tree, or only what matches the name filter.
@@ -178,6 +248,11 @@ pub(crate) fn visible_rows(app: &App) -> Vec<Row> {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
+    if app.layers.renaming.is_some_and(|id| !app.can_rename(id)) {
+        app.layers.renaming = None;
+        app.layers.rename_started = false;
+        app.layers.rename_seen = false;
+    }
     // Reveal newly selected layers.
     if app.selection != app.layers.last_sel {
         let sel = app.selection.clone();
@@ -226,40 +301,56 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                 Vec2::new(region.width(), theme::LAYER_ROW_HEIGHT),
             );
             let is_sel = selected.contains(&row.id);
-            let under_sel = !is_sel && {
-                let mut c = node.parent;
-                let mut f = false;
-                while let Some(pp) = c {
-                    if selected.contains(&pp) {
-                        f = true;
-                        break;
-                    }
-                    c = app.doc.get(pp).and_then(|n| n.parent);
+            let component = is_component_like(&node);
+            let mut ancestor = node.parent;
+            let mut selected_depth = None;
+            let mut depth = row.depth;
+            let mut in_component = false;
+            while let Some(parent) = ancestor.and_then(|id| app.doc.get(id)) {
+                depth = depth.saturating_sub(1);
+                if selected.contains(&parent.id) {
+                    selected_depth = Some(depth);
                 }
-                f
-            };
+                in_component |= is_component_like(parent);
+                ancestor = parent.parent;
+            }
+            let under_sel = selected_depth.is_some();
+            let comp = component || in_component;
             let resp = ui.interact(rr, ui.id().with(("layer", row.id.0)), Sense::click_and_drag());
+            #[cfg(test)]
+            widgets::record(ui, &format!("layer-row-{}", row.id.0), rr);
             let row_hot = ui.rect_contains_pointer(rr);
             if resp.hovered() {
                 app.hover_layer = Some(row.id);
             }
+            // Keep the entire 32 pt row clickable. Only the active band is 24 pt tall.
+            let band = rr.shrink2(Vec2::new(0., 4.));
+            let next_depth = rows.get(i + 1).map(|r| r.depth);
+            if let Some(root_depth) = selected_depth {
+                let mut branch = rr;
+                if i > 0 && selected.contains(&rows[i - 1].id) && rows[i - 1].depth < row.depth {
+                    branch.min.y -= 4.;
+                }
+                if next_depth.is_none_or(|next| next <= root_depth) {
+                    branch.max.y -= 4.;
+                }
+                p.rect_filled(branch, 0., theme::BG_SELECTED_SECONDARY);
+            }
             if is_sel {
-                p.rect_filled(rr, 0.0, if resp.hovered() { theme::BG_SELECTED_HOVER } else { theme::BG_SELECTED });
-            } else if under_sel {
-                p.rect_filled(rr, 0.0, theme::BG_SELECTED_SECONDARY);
+                p.rect_filled(band, 0., theme::BG_SELECTED);
             } else if resp.hovered() && app.layers.drag.is_none() {
-                p.rect_stroke(rr.shrink2(Vec2::new(8.0, 0.0)), theme::cr(theme::RADIUS_MEDIUM), Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
+                p.rect_filled(band, 0., if under_sel { theme::BG_SELECTED_HOVER } else { theme::BG_HOVER });
             }
 
             let indent = row.depth as f32 * theme::LAYER_INDENT;
-            let chev = Rect::from_min_size(Pos2::new(rr.left() + theme::LAYER_CHEVRON_PAD + indent, rr.top() + 4.0), Vec2::splat(theme::LAYER_CHEVRON_BOX));
+            let chev = Rect::from_min_size(Pos2::new(rr.left() + theme::LAYER_CHEVRON_PAD + indent, rr.top() + 4.0), Vec2::new(theme::LAYER_CHEVRON_BOX, 24.));
             if row.has_children {
                 let open = app.layers.expanded.contains(&row.id);
                 let cr = ui.interact(chev, ui.id().with(("chev", row.id.0)), Sense::click());
-                let col = if is_sel {
-                    theme::ICON_SELECTED
-                } else if cr.hovered() {
+                let col = if cr.hovered() {
                     theme::ICON
+                } else if is_sel && comp {
+                    theme::TEXT_COMPONENT
                 } else {
                     theme::ICON_TERTIARY
                 };
@@ -272,24 +363,35 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                     }
                 }
             }
-            let comp = is_component_like(&node);
+
             let icon_c = Pos2::new(chev.right() + theme::LAYER_ICON_GAP + theme::LAYER_ICON_SIZE / 2.0, rr.center().y);
-            let icon_col = if comp {
+            let icon_col = if comp && !is_sel {
+                theme::TEXT_COMPONENT.gamma_multiply(if node.visible { 0.62 } else { 0.36 })
+            } else if comp {
                 theme::TEXT_COMPONENT
             } else if is_sel {
-                theme::ICON_SELECTED
+                theme::ICON
             } else {
                 theme::ICON_TERTIARY
             };
-            icons::paint(&p, kind_icon(&node.kind), icon_c, theme::LAYER_ICON_SIZE, icon_col);
+            paint_node_icon(&p, &node, icon_c, icon_col);
 
             let text_left = icon_c.x + theme::LAYER_ICON_SIZE / 2.0 + 6.0;
             let toggles_w = theme::LAYER_TOGGLE_SIZE * 2.0 + 8.0;
-            let text_right = rr.right() - toggles_w;
-            let tcol = if !node.visible {
+            let text_right = rr.right() - if row_hot || node.locked || !node.visible { toggles_w } else { 12. };
+            let name_hit = Rect::from_min_max(Pos2::new(text_left - 3., rr.top()), Pos2::new(text_right, rr.bottom()));
+            #[cfg(test)]
+            widgets::record(ui, &format!("layer-name-{}", row.id.0), name_hit);
+            #[cfg(test)]
+            widgets::record(ui, &format!("layer-icon-{}", row.id.0), Rect::from_center_size(icon_c, Vec2::splat(theme::LAYER_ICON_SIZE)));
+            let tcol = if comp {
+                if node.visible {
+                    theme::TEXT_COMPONENT
+                } else {
+                    theme::TEXT_COMPONENT.gamma_multiply(0.6)
+                }
+            } else if !node.visible {
                 theme::TEXT_TERTIARY
-            } else if comp {
-                theme::TEXT_COMPONENT
             } else {
                 theme::TEXT
             };
@@ -297,13 +399,18 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                 let id = ui.id().with(("layer-rename", row.id.0));
                 let tr = Rect::from_min_max(Pos2::new(text_left - 4.0, rr.top() + 4.0), Pos2::new(rr.right() - 8.0, rr.bottom() - 4.0));
                 p.rect_filled(tr, theme::cr(theme::RADIUS_SMALL), theme::BG);
-                p.rect_stroke(tr, theme::cr(theme::RADIUS_SMALL), Stroke::new(1.0, theme::BORDER_SELECTED), StrokeKind::Inside);
+                p.rect_stroke(
+                    tr,
+                    theme::cr(theme::RADIUS_SMALL),
+                    Stroke::new(1.0, if comp { theme::COMPONENT } else { theme::BORDER_SELECTED }),
+                    StrokeKind::Inside,
+                );
                 if !app.layers.rename_started {
                     ui.memory_mut(|m| m.request_focus(id));
                     app.layers.rename_started = true;
                     app.layers.rename_seen = false;
                 }
-                let res = field::edit_text(ui, tr, id, &node.name.clone(), theme::font_body(), theme::TEXT, 4.0);
+                let res = field::edit_text(ui, tr, id, &node.name, theme::font_body(), if comp { theme::TEXT_COMPONENT } else { theme::TEXT }, 4.0);
                 let focused = ui.memory(|m| m.has_focus(id));
                 if focused {
                     app.layers.rename_seen = true;
@@ -317,7 +424,10 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                     app.layers.rename_seen = false;
                 }
             } else {
-                let shown = widgets::elide(&p, &node.name, &theme::font_body(), (text_right - text_left).max(10.0));
+                let compact = filter.is_none() && desigma_doc::set_of_variant(&app.doc, node.id).is_some();
+                let label = compact.then(|| desigma_doc::variant_layer_label(&node.name));
+                let label = label.as_deref().unwrap_or(&node.name);
+                let shown = widgets::elide(&p, label, &theme::font_body(), (text_right - text_left).max(10.0));
                 if let Some(m) = &filter {
                     let ranges = crate::find::filter::highlights(m, &shown);
                     crate::find::filter::paint_highlights(&p, &shown, &ranges, text_left, rr, &theme::font_body(), text_right);
@@ -328,7 +438,7 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
             // Visibility / lock toggles (visible on hover or when active).
             let eye = Rect::from_min_size(Pos2::new(rr.right() - 8.0 - theme::LAYER_TOGGLE_SIZE, rr.top() + 4.0), Vec2::splat(theme::LAYER_TOGGLE_SIZE));
             let lock = eye.translate(Vec2::new(-theme::LAYER_TOGGLE_SIZE, 0.0));
-            if row_hot || !node.visible {
+            if app.layers.renaming != Some(row.id) && (row_hot || !node.visible) {
                 let er = ui.interact(eye, ui.id().with(("eye", row.id.0)), Sense::click());
                 icons::paint(
                     &p,
@@ -341,7 +451,7 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                     app.toggle_visible(row.id);
                 }
             }
-            if row_hot || node.locked {
+            if app.layers.renaming != Some(row.id) && (row_hot || node.locked) {
                 let lr = ui.interact(lock, ui.id().with(("lock", row.id.0)), Sense::click());
                 icons::paint(
                     &p,
@@ -362,13 +472,23 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                 app.ui.ctx_menu = ui.input(|i| i.pointer.interact_pos());
             }
 
-            // Selection clicks.
+            // Selection clicks. egui can count a double-click as a triple-click
+            // when the user moves quickly from another layer row.
             let mods = ui.input(|i| i.modifiers);
-            if resp.double_clicked() {
-                app.layers.renaming = Some(row.id);
-                app.layers.rename_started = false;
-            } else if resp.clicked() && app.layers.renaming != Some(row.id) {
-                if mods.shift {
+            if resp.clicked() && app.layers.renaming != Some(row.id) {
+                resp.surrender_focus();
+                let same_row = app.layers.last_clicked_row == Some(row.id);
+                let focus = same_row && (resp.double_clicked() || resp.triple_clicked());
+                app.layers.last_clicked_row = Some(row.id);
+                if focus {
+                    app.select_only(row.id);
+                    app.layers.anchor = Some(row.id);
+                    if pointer.is_some_and(|pos| name_hit.contains(pos)) {
+                        begin_rename(app);
+                    } else {
+                        app.fit_selection();
+                    }
+                } else if mods.shift {
                     let anchor = app.layers.anchor.and_then(|a| rows.iter().position(|r| r.id == a)).unwrap_or(i);
                     let (a, b) = (anchor.min(i), anchor.max(i));
                     app.selection = rows[a..=b].iter().map(|r| r.id).collect();

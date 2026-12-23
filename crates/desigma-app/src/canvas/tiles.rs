@@ -107,7 +107,7 @@ pub fn take_rev(app: &mut App) -> u64 {
 
 /// Renders (as far as the budget allows) and paints the page into `rect`.
 pub fn paint(app: &mut App, ui: &Ui, rect: ERect) {
-    if super::gpu::paint(app, ui, rect) {
+    if !app.ui.pixel_preview && super::gpu::paint(app, ui, rect) {
         return;
     }
     let ctx = ui.ctx();
@@ -145,7 +145,7 @@ pub fn paint(app: &mut App, ui: &Ui, rect: ERect) {
             ctx.request_repaint_after(Duration::from_secs_f64(ZOOM_SETTLE - idle + 0.005));
         }
     }
-    let rz = tv.settled_zoom;
+    let rz = if app.ui.pixel_preview { 1.0 / ppp } else { tv.settled_zoom };
     // device size of the visible page area when drawn at the settled zoom
     let ratio = rz / zoom;
     let vp = Viewport { offset, zoom: rz, dpr: ppp };
@@ -169,7 +169,7 @@ pub fn paint(app: &mut App, ui: &Ui, rect: ERect) {
         if !r.intersects(rect) {
             continue;
         }
-        let linear = (s - a).abs() > 1e-4 * a;
+        let linear = !app.ui.pixel_preview && (s - a).abs() > 1e-4 * a;
         let id = upload(ctx, tv, t, linear);
         painter.image(id, r, ERect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
     }

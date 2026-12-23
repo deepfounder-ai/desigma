@@ -54,6 +54,13 @@ pub struct Node {
     /// Export presets shown in the inspector's Export section.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub export_settings: Vec<ExportPreset>,
+    /// Fill "Show in exports" is off: the frame's fills (or the page background) are left out
+    /// of exported images, as in Figma.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fill_hidden_in_export: bool,
+    /// "Constrain proportions": width and height change together in the inspector.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub constrain_proportions: bool,
     /// Dev mode status, links and annotations; empty for most nodes.
     #[serde(default, skip_serializing_if = "DevInfo::is_empty")]
     pub dev: DevInfo,
@@ -103,6 +110,9 @@ pub enum OverrideField {
     Layout,
     /// Which component an instance points at (instance swap).
     MainComponent,
+    /// A slot's children were added, removed or rearranged in this instance: syncing keeps
+    /// them instead of restoring the main component's default slot content.
+    SlotContent,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -119,8 +129,39 @@ pub enum PropValue {
 pub enum PropKind {
     Boolean,
     Text,
-    Variant { options: Vec<String> },
-    InstanceSwap { preferred: Vec<NodeId> },
+    Variant {
+        options: Vec<String>,
+    },
+    InstanceSwap {
+        preferred: Vec<NodeId>,
+    },
+    /// A flexible region (component spec 02E). The frames bound to it (`bindings[SlotContent]`)
+    /// are slots; its settings are guidance shown to designers, never blocking.
+    Slot(SlotSettings),
+}
+
+/// Settings of a slot property (Figma "Edit slot property").
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SlotSettings {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Suggested minimum / maximum number of layers; a warning, not a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_layers: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_layers: Option<u32>,
+    /// Components suggested for the slot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preferred: Vec<NodeId>,
+    /// Only the preferred instances are suggested (guidance only).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preferred_only: bool,
+    /// New instances show the slot empty instead of its default content.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty_by_default: bool,
+    /// Items added to the slot fill its counter axis.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fill_counter_axis: bool,
 }
 
 /// Component property definition, on a Component or ComponentSet.
@@ -145,11 +186,37 @@ pub struct ComponentLink {
     /// Binds a node property to a component property, e.g.
     /// `Visible -> "Show icon"`, `Characters -> "Label"`, `MainComponent -> "Icon"`.
     pub bindings: BTreeMap<OverrideField, String>,
+    /// A frame inside a main component marked as a slot: in its instances the slot's content
+    /// can be added, edited, rearranged and deleted freely (copies carry the flag).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slot: bool,
+    /// Component configuration (Component / ComponentSet / variant): how to use it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Component configuration: link to documentation.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub doc_link: String,
+    /// Nested instances (inside this main component or set) whose properties are shown on
+    /// this component's instances ("Expose properties from nested instances").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exposed: Vec<NodeId>,
+    /// Component configuration "Simplify all instances": instances list no inner layers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub simplify_instances: bool,
 }
 
 impl ComponentLink {
     pub fn is_empty(&self) -> bool {
-        self.source.is_none() && self.overrides.is_empty() && self.props.is_empty() && self.values.is_empty() && self.bindings.is_empty()
+        self.source.is_none()
+            && self.overrides.is_empty()
+            && self.props.is_empty()
+            && self.values.is_empty()
+            && self.bindings.is_empty()
+            && !self.slot
+            && self.description.is_empty()
+            && self.doc_link.is_empty()
+            && self.exposed.is_empty()
+            && !self.simplify_instances
     }
 }
 
@@ -192,6 +259,8 @@ impl Node {
             prototype: PrototypeProps::default(),
             variables: NodeVariables::default(),
             export_settings: Vec::new(),
+            fill_hidden_in_export: false,
+            constrain_proportions: false,
             dev: DevInfo::default(),
             slide: None,
             brush: None,

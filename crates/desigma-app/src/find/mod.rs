@@ -200,6 +200,8 @@ impl App {
 
     /// Applies `find::replace` as one undoable step and refits the edited text layers.
     fn replace_matches(&mut self, ms: &[Match]) -> usize {
+        let allowed: Vec<_> = ms.iter().filter(|m| m.field != find::MatchField::Name || self.can_rename(m.node)).cloned().collect();
+        let ms = allowed.as_slice();
         if ms.is_empty() {
             return 0;
         }

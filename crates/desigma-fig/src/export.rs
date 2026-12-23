@@ -261,10 +261,11 @@ fn component_props(doc: &Document, node: &Node, m: &mut Map<String, Value>) {
                 PropKind::Text => "TEXT",
                 PropKind::Variant { .. } => "VARIANT",
                 PropKind::InstanceSwap { .. } => "INSTANCE_SWAP",
+                PropKind::Slot(_) => "SLOT",
             };
             let mut d = Map::new();
             d.insert("type".into(), ty.into());
-            if let Some((_, v)) = value(&p.default) {
+            if let Some((_, v)) = value(&p.default).filter(|_| !matches!(p.kind, PropKind::Slot(_))) {
                 d.insert("defaultValue".into(), v);
             }
             if let PropKind::Variant { options } = &p.kind {
@@ -277,7 +278,7 @@ fn component_props(doc: &Document, node: &Node, m: &mut Map<String, Value>) {
     if let NodeKind::Instance { component: Some(c), .. } = node.kind {
         let mut vals = Map::new();
         // Like the REST API, list every property: unassigned ones at their default.
-        for p in prop_defs(doc, c) {
+        for p in prop_defs(doc, c).into_iter().filter(|p| !matches!(p.kind, PropKind::Slot(_))) {
             if let Some((ty, v)) = value(&p.default) {
                 vals.insert(p.name, json!({"type": ty, "value": v}));
             }

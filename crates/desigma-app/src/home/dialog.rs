@@ -27,6 +27,7 @@ pub enum Intent {
     OpenGithub,
     /// Opens a dev link (annotation / Dev Mode link) after confirmation.
     OpenDevLink(String),
+    TextLink(desigma_doc::NodeId),
     Shortcuts,
     About,
     /// Leaving the open file while sharing it or joined to it.
@@ -154,20 +155,141 @@ impl App {
 
     pub fn show_shortcuts(&mut self) {
         let rows = [
+            ("Essential", ""),
+            ("Ctrl+\\", "Show or hide UI"),
+            ("Shift+I", "Component search"),
+            ("Ctrl+K", "Actions"),
+            ("Shift+?", "Keyboard shortcuts"),
             ("Ctrl+S", "Save"),
-            ("Ctrl+Shift+S", "Save as\u{2026}"),
+            ("Ctrl+Shift+S", "Save as (outside slots)"),
             ("Ctrl+O", "Open a file"),
-            ("Ctrl+K", "Command palette"),
+            ("Ctrl+Alt+Enter", "Present"),
+            ("Tools", ""),
+            ("V", "Move"),
+            ("F", "Frame"),
+            ("P", "Pen"),
+            ("Shift+P", "Pencil"),
+            ("T", "Text"),
+            ("R", "Rectangle"),
+            ("O", "Ellipse"),
+            ("L", "Line"),
+            ("Shift+L", "Arrow"),
+            ("C", "Comment"),
+            ("Shift+C", "Show/Hide comments"),
+            ("/", "Cursor chat on empty canvas"),
+            ("Y", "Annotation"),
+            ("I", "Pick color"),
+            ("S", "Slice"),
+            ("Shift+S", "Section"),
+            ("View", ""),
+            ("Ctrl+Alt+\\", "Multiplayer cursors"),
+            ("Shift+R", "Rulers"),
+            ("Ctrl+Shift+O", "Show outlines"),
+            ("Ctrl+Shift+P", "Pixel preview"),
+            ("Shift+G", "Layout guides"),
+            ("Shift+'", "Pixel grid"),
+            ("Alt+1", "Layers"),
+            ("Alt+2", "Assets"),
+            ("Alt+3", "Team library"),
+            ("Alt+8", "Design"),
+            ("Alt+9", "Prototype"),
+            ("Zoom and navigation", ""),
+            ("Space + drag", "Pan"),
+            ("Ctrl++ / Ctrl+-", "Zoom in / out"),
+            ("Ctrl+0 or Shift+0", "Zoom to 100%"),
+            ("Shift+1", "Zoom to fit"),
+            ("Shift+2", "Zoom to selection"),
+            ("N / Shift+N", "Zoom to next / previous frame"),
+            ("Page Up / Page Down", "Previous / next page"),
+            ("Home / End", "Find previous / next frame"),
+            ("Text", ""),
+            ("Ctrl+B / Ctrl+I", "Bold / italic"),
+            ("Ctrl+U", "Underline"),
+            ("Ctrl+Shift+U", "Create layer link"),
+            ("Ctrl+Shift+X", "Strikethrough"),
+            ("Ctrl+Shift+7 / 8", "Numbered / bulleted list"),
+            ("Ctrl+Alt+L / T / R / J", "Left / center / right / justify"),
+            ("Ctrl+Shift+< / >", "Font size"),
+            ("Ctrl+Alt+< / >", "Font weight"),
+            ("Alt+< / >", "Letter spacing"),
+            ("Alt+Shift+< / >", "Line height"),
+            ("Shape", ""),
+            ("Shift+B", "Paint vector region"),
+            ("Alt+/", "Remove fill"),
+            ("Shift+\\", "Remove stroke"),
+            ("Shift+X", "Swap fill and stroke"),
+            ("Ctrl+Alt+O", "Outline stroke"),
+            ("Ctrl+Alt+Shift+F", "Flatten"),
+            ("Ctrl+J", "Join selection"),
+            ("Shift+Backspace", "Delete and heal vector points"),
+            ("Selection", ""),
+            ("Ctrl+A", "Select all"),
+            ("Ctrl+Shift+A", "Select inverse"),
+            ("Esc", "Deselect / cancel"),
+            ("Enter", "Select children / edit"),
+            ("/ or Shift+Enter", "Select parent"),
+            ("Tab / Shift+Tab", "Next / previous sibling"),
+            ("Ctrl+Alt+A", "Select matching layers"),
+            ("Ctrl+G", "Group selection"),
+            ("Ctrl+Backspace", "Ungroup selection"),
+            ("Ctrl+Alt+G", "Frame selection"),
+            ("Ctrl+Shift+H", "Show or hide selection"),
+            ("Ctrl+Shift+L", "Lock or unlock"),
+            ("Cursor", ""),
+            ("Alt + hover", "Measure to selection"),
+            ("Alt + drag", "Duplicate selection"),
+            ("Ctrl + click / drag", "Deep select"),
+            ("Alt + resize", "Resize from center"),
+            ("Shift + resize", "Resize proportionally"),
+            ("Ctrl + resize", "Crop image / ignore constraints"),
+            ("Edit", ""),
+            ("Ctrl+C / X / V", "Copy / cut / paste"),
+            ("Ctrl+Shift+R", "Paste to replace"),
+            ("Ctrl+Shift+V", "Paste over selection"),
             ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
             ("Ctrl+D", "Duplicate"),
-            ("Ctrl+G / Ctrl+Shift+G", "Group / ungroup"),
-            ("Shift+A", "Add auto layout"),
-            ("Shift+1 / Shift+2", "Zoom to fit / selection"),
-            ("Shift+0", "Zoom to 100%"),
-            ("Ctrl+\\", "Show or hide the UI"),
-            ("Ctrl+Alt+Enter", "Present"),
+            ("Ctrl+R or F2", "Rename layer"),
+            ("Ctrl+Shift+E", "Export"),
+            ("Ctrl+F", "Find"),
+            ("Ctrl+Shift+C", "Copy as PNG"),
+            ("Ctrl+Alt+C / V", "Copy / paste appearance"),
+            ("Transform", ""),
+            ("Shift+H / V", "Flip horizontally / vertically"),
+            ("Ctrl+Alt+M", "Use as mask"),
+            ("Enter", "Edit shape"),
+            ("Ctrl+Shift+K", "Place image"),
+            ("0 / 1–9 / 00", "100% / 10–90% / 0% opacity"),
+            ("Arrange", ""),
+            ("Ctrl+] / Ctrl+[", "Bring forward / send backward"),
+            ("] / [", "Bring to front / send to back"),
+            ("Alt+A / D", "Align left / right"),
+            ("Alt+W / S", "Align top / bottom"),
+            ("Alt+H / V", "Align centers"),
+            ("Alt+Shift+H / V", "Distribute spacing"),
+            ("Ctrl+Alt+Shift+T", "Tidy up"),
+            ("Shift+A", "Auto layout"),
+            ("Alt+Shift+A", "Remove auto layout"),
+            ("Ctrl+Alt+Shift+A", "Suggest auto layout"),
+            ("Components", ""),
+            ("Ctrl+Alt+K", "Create component"),
+            ("Ctrl+Alt+B", "Detach instance"),
+            ("Ctrl+Shift+K", "Combine selected components"),
+            ("Ctrl+Shift+S", "Convert to or remove slot"),
+            ("Alt + drop on instance", "Swap local component"),
+            ("Ctrl+Alt+Shift+K", "Go to main component"),
+            ("Q", "Multi-edit variants"),
         ];
-        let lines = rows.iter().map(|(k, a)| (k.to_string(), a.to_string())).collect();
+        let lines = rows
+            .iter()
+            .map(|(keys, name)| {
+                let keys = if cfg!(target_os = "macos") {
+                    keys.replace("Ctrl+", "⌘").replace("Alt+", "⌥").replace("Alt +", "⌥ +").replace("Shift+", "⇧").replace("Ctrl +", "⌘ +")
+                } else {
+                    keys.to_string()
+                };
+                (keys, name.to_string())
+            })
+            .collect();
         self.dialog = Some(Dialog::info(Intent::Shortcuts, "Keyboard shortcuts", lines));
     }
 
@@ -222,6 +344,10 @@ pub fn show(app: &mut App, ctx: &Context) {
     for (a, b) in &d.lines {
         lines_h += if b.is_empty() { measure.layout(crate::i18n::tr_text(a).into_owned(), font.clone(), Color32::WHITE, text_w).size().y + 8.0 } else { 22.0 };
     }
+    let shortcuts = d.intent == Intent::Shortcuts;
+    if shortcuts {
+        lines_h = (screen.height() - 190.).clamp(100., 540.);
+    }
     let visible_choices = d.choices.len().min(MAX_CHOICES);
     let mut h = PAD + 24.0 + 12.0 + lines_h;
     if d.input.is_some() {
@@ -247,16 +373,42 @@ pub fn show(app: &mut App, ctx: &Context) {
         let mut y = rect.top() + PAD;
         p.text(Pos2::new(x0, y + 12.0), Align2::LEFT_CENTER, crate::i18n::tr_text(&d.title), theme::font_large_strong(), theme::TEXT);
         y += 24.0 + 12.0;
-        for (a, b) in &d.lines {
-            if b.is_empty() {
-                let galley = p.layout(crate::i18n::tr_text(a).into_owned(), font.clone(), theme::TEXT_SECONDARY, text_w);
-                let hh = galley.size().y;
-                p.galley(Pos2::new(x0, y), galley, theme::TEXT_SECONDARY);
-                y += hh + 8.0;
-            } else {
-                p.text(Pos2::new(x0, y + 11.0), Align2::LEFT_CENTER, a, font.clone(), theme::TEXT);
-                p.text(Pos2::new(x0 + 190.0, y + 11.0), Align2::LEFT_CENTER, crate::i18n::tr(b), font.clone(), theme::TEXT_SECONDARY);
-                y += 22.0;
+        if shortcuts {
+            let body = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(text_w, lines_h - 16.));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                egui::ScrollArea::vertical().id_salt("shortcut-guide").max_height(body.height()).auto_shrink([false, false]).show(ui, |ui| {
+                    for (a, b) in &d.lines {
+                        let header = b.is_empty();
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(text_w - 14., if header { 28. } else { 20. }), Sense::hover());
+                        if !ui.is_rect_visible(r) {
+                            continue;
+                        }
+                        let p = ui.painter();
+                        if header {
+                            p.text(r.left_center(), Align2::LEFT_CENTER, crate::i18n::tr(a), theme::font_body_strong(), theme::TEXT_COMPONENT);
+                        } else {
+                            p.text(r.left_center(), Align2::LEFT_CENTER, crate::i18n::tr(b), font.clone(), theme::TEXT);
+                            let width = widgets::text_width(p, a, &font) + 12.;
+                            let key = Rect::from_center_size(r.right_center() - Vec2::new(width / 2., 0.), Vec2::new(width, 19.));
+                            p.rect_filled(key, theme::cr(4), theme::BG_SECONDARY);
+                            p.text(key.center(), Align2::CENTER_CENTER, a, font.clone(), theme::TEXT);
+                        }
+                    }
+                });
+            });
+            y += lines_h;
+        } else {
+            for (a, b) in &d.lines {
+                if b.is_empty() {
+                    let galley = p.layout(crate::i18n::tr_text(a).into_owned(), font.clone(), theme::TEXT_SECONDARY, text_w);
+                    let hh = galley.size().y;
+                    p.galley(Pos2::new(x0, y), galley, theme::TEXT_SECONDARY);
+                    y += hh + 8.0;
+                } else {
+                    p.text(Pos2::new(x0, y + 11.0), Align2::LEFT_CENTER, a, font.clone(), theme::TEXT);
+                    p.text(Pos2::new(x0 + 190.0, y + 11.0), Align2::LEFT_CENTER, crate::i18n::tr(b), font.clone(), theme::TEXT_SECONDARY);
+                    y += 22.0;
+                }
             }
         }
         if let Some(text) = d.input.as_mut() {
@@ -382,6 +534,29 @@ pub fn show(app: &mut App, ctx: &Context) {
 
 /// Runs the confirmed dialog.
 pub fn finish(app: &mut App, d: Dialog) {
+    if let Intent::TextLink(id) = d.intent {
+        let url = d.input.as_deref().unwrap_or_default().trim();
+        if url.split_once("://").is_some_and(|(scheme, rest)| matches!(scheme, "http" | "https") && !rest.is_empty() && !rest.contains(char::is_whitespace)) {
+            use desigma_doc::{Action, Reaction, Trigger};
+            app.proto_edit(&[id], |p| {
+                let link = Action::OpenUrl { url: url.to_string(), new_tab: true };
+                if let Some(action) = p
+                    .reactions
+                    .iter_mut()
+                    .filter(|r| matches!(r.trigger, Trigger::OnClick))
+                    .flat_map(|r| r.actions.iter_mut())
+                    .find(|a| matches!(a, Action::OpenUrl { .. }))
+                {
+                    *action = link;
+                } else {
+                    p.reactions.push(Reaction { trigger: Trigger::OnClick, actions: vec![link], transition: None });
+                }
+            });
+        } else {
+            app.dialog = Some(d);
+        }
+        return;
+    }
     if crate::history::finish_dialog(app, &d) || crate::dev::finish_dialog(app, &d) || crate::collab::finish_dialog(app, &d) {
         return;
     }
@@ -442,7 +617,13 @@ pub fn finish(app: &mut App, d: Dialog) {
             }
             Ok(())
         }
-        Intent::Shortcuts | Intent::About | Intent::LeaveSession | Intent::AuthorName | Intent::NameVersion(_) | Intent::OpenDevLink(_) => {
+        Intent::TextLink(_)
+        | Intent::Shortcuts
+        | Intent::About
+        | Intent::LeaveSession
+        | Intent::AuthorName
+        | Intent::NameVersion(_)
+        | Intent::OpenDevLink(_) => {
             dirty = false;
             Ok(())
         }

@@ -86,8 +86,16 @@ fn clicking_an_avatar_follows_and_pressing_escape_stops() {
         s.frame(vec![]);
     }
     // the guest's presence arrives (the mem guest here is not a running editor)
-    let p =
-        crate::collab::presence::Presence { peer: 1, name: "Bea".into(), page: s.app().page.0, cursor: None, sel: vec![], view: [0.0, 0.0, 1.0], gone: false };
+    let p = crate::collab::presence::Presence {
+        peer: 1,
+        name: "Bea".into(),
+        page: s.app().page.0,
+        cursor: None,
+        sel: vec![],
+        view: [0.0, 0.0, 1.0],
+        chat: String::new(),
+        gone: false,
+    };
     let now = s.app().now;
     crate::collab::presence::apply(&mut s.shell.app.collab.remotes, p, now);
     click_named(&mut s, "collab-avatar-1");

@@ -1,5 +1,6 @@
 //! Window shell: lays out the panels, routes shortcuts and drives screenshots.
 
+pub(crate) mod shortcuts;
 use crate::app::{App, MenuKind};
 use crate::canvas::tools::Tool;
 use crate::canvas::{self, interact};
@@ -365,7 +366,13 @@ impl Shell {
     }
 
     fn handle_keys(&mut self, ctx: &Context) {
+        if self.app.ui.chat_input.is_some() {
+            return;
+        }
         if self.app.plugins.open
+            || self.app.libs.open
+            || self.app.ui.quick_insert.is_some()
+            || self.app.ui.comp_dialog.is_some()
             || self.app.dialog.is_some()
             || self.app.history.save_modal.is_some()
             || self.app.dev.compare.is_some()
@@ -388,9 +395,23 @@ impl Shell {
         }
         let events = ctx.input(|i| i.events.clone());
         let copy_event = events.iter().any(|event| matches!(event, Event::Copy));
+        let special_copy = events.iter().any(|ev| matches!(ev,Event::Key{key:Key::C,pressed:true,modifiers:m,..} if (m.command||m.ctrl)&&(m.alt||m.shift)));
+        let special_paste = events.iter().any(|ev| matches!(ev,Event::Key{key:Key::V,pressed:true,modifiers:m,..} if (m.command||m.ctrl)&&(m.alt||m.shift)));
+        let cut_event = events.iter().any(|ev| matches!(ev, Event::Cut));
         let paste_event = events.iter().any(|event| matches!(event, Event::Paste(_)));
         for ev in events {
             match ev {
+                Event::Copy if special_copy && !editing_text => {}
+                Event::Paste(_) if special_paste && !editing_text => {}
+                Event::Key { key: Key::X, pressed: true, repeat: false, modifiers: m, .. }
+                    if !editing_text && !cut_event && m.command && !m.shift && !m.alt =>
+                {
+                    if !self.app.read_only() {
+                        if let Some(s) = self.app.cut_selection() {
+                            ctx.copy_text(s);
+                        }
+                    }
+                }
                 Event::Copy if !editing_text && crate::motion::timeline::copy_keys(&mut self.app, ctx) => {}
                 Event::Paste(_) if !editing_text && crate::motion::timeline::paste_keys(&mut self.app, ctx) => {}
                 Event::Copy if !editing_text => {
@@ -430,7 +451,31 @@ impl Shell {
                         }
                     }
                 }
-                Event::Key { key, pressed: true, modifiers, .. } => {
+                Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
+                    let key = if modifiers.shift || modifiers.alt {
+                        match physical_key {
+                            Some(
+                                k @ (Key::Num0
+                                | Key::Num1
+                                | Key::Num2
+                                | Key::Num3
+                                | Key::Num4
+                                | Key::Num5
+                                | Key::Num6
+                                | Key::Num7
+                                | Key::Num8
+                                | Key::Num9
+                                | Key::Comma
+                                | Key::Period
+                                | Key::Quote
+                                | Key::Backslash
+                                | Key::Slash),
+                            ) => k,
+                            _ => key,
+                        }
+                    } else {
+                        key
+                    };
                     if editing_text {
                         continue;
                     }
@@ -443,12 +488,16 @@ impl Shell {
 
     fn key(&mut self, ctx: &Context, key: Key, m: egui::Modifiers) {
         let app = &mut self.app;
-        let cmd = m.command;
+        let cmd = m.command || m.ctrl;
         if app.motion.enabled && crate::motion::timeline::key(app, key, m) {
+            return;
+        }
+        if shortcuts::design_key(app, ctx, key, m) {
             return;
         }
         if cmd {
             let act = match (key, m.shift, m.alt) {
+                (Key::R, false, false) => Some(Action::RenameLayer),
                 (Key::E, false, _) => Some(Action::Flatten),
                 (Key::O, false, true) => Some(Action::OutlineStroke),
                 (Key::J, false, false) => Some(Action::VectorJoin),
@@ -463,9 +512,14 @@ impl Shell {
                 (Key::G, false, false) => Some(Action::Group),
                 (Key::G, true, _) => Some(Action::Ungroup),
                 (Key::G, false, true) => Some(Action::FrameSelection),
+                (Key::K, false, true) if m.mac_cmd && m.ctrl => Some(Action::GoToMain),
                 (Key::K, false, true) => Some(Action::CreateComponent),
                 (Key::B, false, true) => Some(Action::Detach),
                 (Key::K, true, false) => Some(Action::CombineVariants),
+                (Key::K, true, true) => {
+                    app.go_to_main_with_return();
+                    None
+                }
                 (Key::A, true, false) => Some(Action::SelectInverse),
                 (Key::A, false, true) => Some(Action::SelectMatching),
                 (Key::A, false, _) => Some(Action::SelectAll),
@@ -589,13 +643,19 @@ impl Shell {
                     app.nudge(dx, dy);
                 }
             }
+            Key::F2 if !m.shift && !m.alt && !app.read_only() => {
+                menus::run(app, ctx, Action::RenameLayer);
+            }
             Key::Num1 if m.shift => menus::run(app, ctx, Action::FitAll),
             Key::Num2 if m.shift => menus::run(app, ctx, Action::FitSelection),
             Key::Num0 if m.shift => menus::run(app, ctx, Action::Zoom100),
-            Key::C if m.shift && cfg!(feature = "design-app") => menus::run(app, ctx, Action::ToggleCommentPins),
+            Key::C if m.shift && (cfg!(feature = "design-app") || (!app.is_board() && !app.is_deck())) => menus::run(app, ctx, Action::ToggleCommentPins),
             Key::A if m.shift => menus::run(app, ctx, Action::AutoLayout),
             Key::R if m.shift => menus::run(app, ctx, Action::ToggleRulers),
             Key::Quote if m.shift => menus::run(app, ctx, Action::TogglePixelGrid),
+            // Quick insert (Figma Shift+I) and Multi-edit variants (Q).
+            Key::I if m.shift && !app.is_board() => app.ui.quick_insert = Some(String::new()),
+            Key::Q if !m.shift && !m.alt && app.multi_edit_available() => app.toggle_multi_edit(),
             k => {
                 if !m.alt {
                     let tool = if app.is_board() { Tool::from_key_board(k, m.shift) } else { Tool::from_key(k, m.shift) };
@@ -656,6 +716,35 @@ impl eframe::App for Shell {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.app.plugins.open {
             return;
+        }
+        if self.app.canvas.text.is_none()
+            && !self.app.is_deck()
+            && !self.app.is_board()
+            && self.app.home.is_none()
+            && self.app.dialog.is_none()
+            && self.app.proto.present.is_none()
+            && self.app.ui.menu.is_none()
+            && self.app.ui.ctx_menu.is_none()
+            && self.app.ui.quick_insert.is_none()
+            && self.app.ui.comp_dialog.is_none()
+            && !self.app.vars.open
+            && !self.app.libs.open
+            && self.app.history.save_modal.is_none()
+            && self.app.dev.compare.is_none()
+            && !self.app.updater.dialog
+            && !ctx.egui_wants_keyboard_input()
+        {
+            raw.events.retain(|ev| {
+                if let Event::Key { key: Key::Tab, pressed, modifiers, .. } = ev {
+                    if !modifiers.command && !modifiers.alt && !modifiers.ctrl {
+                        if *pressed {
+                            shortcuts::design_key(&mut self.app, ctx, Key::Tab, *modifiers);
+                        }
+                        return false;
+                    }
+                }
+                true
+            });
         }
         let Some(sess) = self.app.canvas.text.as_mut() else { return };
         if ctx.memory(|m| m.focused()).is_some() {
@@ -723,36 +812,53 @@ impl Shell {
         ctx.request_repaint();
     }
 
-    /// Files dropped on the window: `.svg` files are placed at the drop point,
-    /// anything else (the first file) is opened as a document.
+    /// Places images dropped on the canvas and opens other files as documents.
     fn handle_drops(&mut self, ctx: &Context) {
+        fn file_name(file: &egui::DroppedFile) -> &std::path::Path {
+            file.path.as_deref().unwrap_or_else(|| std::path::Path::new(&file.name))
+        }
+
         let (files, pos) = ctx.input(|i| (i.raw.dropped_files.clone(), i.pointer.hover_pos().or(i.pointer.latest_pos())));
-        let is_svg = |f: &egui::DroppedFile| {
-            let name = f.path.as_ref().and_then(|p| p.to_str()).unwrap_or(&f.name);
-            name.rsplit('.').next().is_some_and(|e| e.eq_ignore_ascii_case("svg"))
-        };
-        if let Some(path) = files.iter().filter(|f| !is_svg(f)).find_map(|f| f.path.clone()) {
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|file| {
+                let extension = file_name(&file).extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
+                (file, extension)
+            })
+            .collect();
+        let is_image = |extension: &str| matches!(extension, "svg" | "png" | "jpg" | "jpeg" | "webp");
+        if let Some(path) = files.iter().filter(|(_, ext)| !is_image(ext)).find_map(|(file, _)| file.path.clone()) {
             self.app.request_open(crate::instance::Open::File(path));
             return;
         }
-        for (nth, f) in files.iter().filter(|f| is_svg(f)).enumerate() {
-            let text = match (&f.path, &f.bytes) {
-                (Some(p), _) => std::fs::read_to_string(p).map_err(|e| format!("Cannot read {}: {e}", p.display())),
-                (None, Some(b)) => String::from_utf8(b.to_vec()).map_err(|_| "The SVG is not valid UTF-8".to_string()),
+        if self.app.read_only() {
+            return;
+        }
+        let canvas = self.app.canvas_rect;
+        let screen = pos.filter(|p| canvas.contains(*p)).unwrap_or(canvas.center());
+        let page = self.app.view.to_page(canvas.min, screen);
+        for (nth, (file, extension)) in files.iter().filter(|(_, ext)| is_image(ext)).enumerate() {
+            let bytes = match (&file.path, &file.bytes) {
+                (_, Some(bytes)) => bytes.to_vec(),
+                (Some(path), None) => match std::fs::read(path) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        self.app.show_toast(format!("Cannot read {}: {error}", path.display()), true);
+                        continue;
+                    }
+                },
                 (None, None) => continue,
             };
-            let stem = f
-                .path
-                .as_deref()
-                .and_then(|p| p.file_stem())
-                .and_then(|s| s.to_str())
-                .or_else(|| f.name.strip_suffix(".svg"))
-                .filter(|s| !s.is_empty())
-                .unwrap_or("svg")
-                .to_string();
-            match text {
-                Ok(t) => crate::clipboard::drop_svg(&mut self.app, &t, &stem, pos, nth),
-                Err(e) => self.app.show_toast(e, true),
+            let name = file_name(file).file_stem().and_then(|stem| stem.to_str()).filter(|stem| !stem.is_empty());
+            if extension == "svg" {
+                match String::from_utf8(bytes) {
+                    Ok(svg) => crate::clipboard::drop_svg(&mut self.app, &svg, name.unwrap_or("svg"), pos, nth),
+                    Err(_) => self.app.show_toast("The SVG is not valid UTF-8", true),
+                }
+            } else {
+                let offset = 24.0 * nth as f32;
+                let target = desigma_doc::Vec2::new(page.x + offset, page.y + offset);
+                crate::canvas::interact::place_image_bytes(&mut self.app, target, name.unwrap_or("Image"), bytes);
             }
         }
     }
@@ -845,15 +951,22 @@ impl Shell {
         let left_rect = Rect::from_min_max(Pos2::new(rail_rect.right(), full.top()), Pos2::new(rail_rect.right() + panel_w, full.bottom()));
         // a board has no right panel: its contextual toolbar floats over the canvas instead
         let board = self.app.is_board();
-        let right_w = if board { 0.0 } else { theme::RIGHT_PANEL_WIDTH + theme::BORDER_WIDTH };
+        let hidden = self.app.ui.hide_ui && !board;
+        let right_w = if board || hidden { 0.0 } else { theme::RIGHT_PANEL_WIDTH + theme::BORDER_WIDTH };
         let right_rect = Rect::from_min_max(Pos2::new(full.right() - right_w, full.top()), full.max);
-        let canvas_left = if self.app.ui.left_collapsed { rail_rect.right() } else { left_rect.right() };
+        let canvas_left = if hidden {
+            full.left()
+        } else if self.app.ui.left_collapsed {
+            rail_rect.right()
+        } else {
+            left_rect.right()
+        };
         let deck = self.app.is_deck();
         let notes_h = if deck { 132.0_f32.min(full.height() * 0.28) } else { 0.0 };
         let canvas_rect = Rect::from_min_max(Pos2::new(canvas_left, full.top()), Pos2::new(right_rect.left(), full.bottom() - notes_h));
         let notes_rect = Rect::from_min_max(Pos2::new(canvas_left, canvas_rect.bottom()), Pos2::new(right_rect.left(), full.bottom()));
         // Motion mode: the timeline docks under the canvas and the toolbar floats above it.
-        let motion_on = self.app.motion.enabled && !board && !deck;
+        let motion_on = self.app.motion.enabled && !board && !deck && !hidden;
         let (canvas_rect, timeline_rect) = if motion_on {
             let (c, t) = crate::motion::timeline::split(&ctx, canvas_rect);
             (c, Some(t))
@@ -875,53 +988,58 @@ impl Shell {
             if deck {
                 crate::decks::ui::notes(&mut self.app, ui, notes_rect);
             }
-            rail::show(&mut self.app, ui, rail_rect);
-            if self.app.ui.left_collapsed {
-                let b = Rect::from_min_size(Pos2::new(canvas_rect.left() + 8.0, canvas_rect.top() + 8.0), Vec2::splat(theme::PANEL_ACTION_BUTTON));
-                ui.painter().rect_filled(b, theme::cr(theme::RADIUS_MEDIUM), theme::BG);
-                if widgets::icon_button(ui, b, "show-sidebar", Icon::Sidebar, false, "Show sidebar").clicked() {
-                    self.app.ui.left_collapsed = false;
-                }
-            } else if deck {
-                let mode = Rect::from_min_size(left_rect.min, Vec2::new(left_rect.width(), 36.0));
-                crate::decks::ui::mode_bar(&mut self.app, ui, mode);
-                let body = Rect::from_min_max(Pos2::new(left_rect.left(), mode.bottom()), left_rect.max);
-                if self.app.decks.design_mode {
-                    left::show(&mut self.app, ui, body);
+            if !hidden {
+                rail::show(&mut self.app, ui, rail_rect);
+                if self.app.ui.left_collapsed {
+                    let b = Rect::from_min_size(Pos2::new(canvas_rect.left() + 8.0, canvas_rect.top() + 8.0), Vec2::splat(theme::PANEL_ACTION_BUTTON));
+                    ui.painter().rect_filled(b, theme::cr(theme::RADIUS_MEDIUM), theme::BG);
+                    if widgets::icon_button(ui, b, "show-sidebar", Icon::Sidebar, false, "Show sidebar").clicked() {
+                        self.app.ui.left_collapsed = false;
+                    }
+                } else if deck {
+                    let mode = Rect::from_min_size(left_rect.min, Vec2::new(left_rect.width(), 36.0));
+                    crate::decks::ui::mode_bar(&mut self.app, ui, mode);
+                    let body = Rect::from_min_max(Pos2::new(left_rect.left(), mode.bottom()), left_rect.max);
+                    if self.app.decks.design_mode {
+                        left::show(&mut self.app, ui, body);
+                    } else {
+                        crate::decks::ui::sidebar(&mut self.app, ui, body);
+                    }
                 } else {
-                    crate::decks::ui::sidebar(&mut self.app, ui, body);
+                    left::show(&mut self.app, ui, left_rect);
                 }
-            } else {
-                left::show(&mut self.app, ui, left_rect);
-            }
-            if board {
-                crate::board::toolbar::show(&mut self.app, ui, canvas_rect_for_toolbar(full));
-                crate::board::bar::show(&mut self.app, ui, canvas_rect);
-                crate::board::section::rename_ui(&mut self.app, ui, canvas_rect);
-                crate::board::canvas::zoom_pill(&mut self.app, ui, canvas_rect);
-                crate::board::session::show(&mut self.app, ui, canvas_rect);
-                crate::collab::ui::board_strip(&mut self.app, ui, canvas_rect);
-            } else {
-                right::show(&mut self.app, ui, right_rect);
-                let tb = if deck {
-                    canvas_rect
-                } else if timeline_rect.is_some() {
-                    Rect::from_min_max(full.min, Pos2::new(full.right(), canvas_rect.bottom()))
+                if board {
+                    crate::board::toolbar::show(&mut self.app, ui, canvas_rect_for_toolbar(full));
+                    crate::board::bar::show(&mut self.app, ui, canvas_rect);
+                    crate::board::section::rename_ui(&mut self.app, ui, canvas_rect);
+                    crate::board::canvas::zoom_pill(&mut self.app, ui, canvas_rect);
+                    crate::board::session::show(&mut self.app, ui, canvas_rect);
+                    crate::collab::ui::board_strip(&mut self.app, ui, canvas_rect);
                 } else {
-                    canvas_rect_for_toolbar(full)
-                };
-                toolbar::show(&mut self.app, ui, tb);
+                    right::show(&mut self.app, ui, right_rect);
+                    let tb = if deck {
+                        canvas_rect
+                    } else if timeline_rect.is_some() {
+                        Rect::from_min_max(full.min, Pos2::new(full.right(), canvas_rect.bottom()))
+                    } else {
+                        canvas_rect_for_toolbar(full)
+                    };
+                    toolbar::show(&mut self.app, ui, tb);
+                }
             }
             crate::history::banner::show(&mut self.app, ui, canvas_rect);
             crate::collab::ui::banner(&mut self.app, ui, canvas_rect);
             self.context_menu(ui, canvas_rect);
             menus::show(&mut self.app, &ctx);
+            panels::context::cursor_chat(&mut self.app, &ctx);
             panels::context::show(&mut self.app, &ctx);
             // the floating panel (or only the inspector's binding picker when closed)
             crate::variables::view::show(&mut self.app, ui, full);
         }
         crate::home::dialog::show(&mut self.app, &ctx);
         crate::history::modal::show(&mut self.app, &ctx);
+        crate::panels::comp_dialogs::quick_insert(&mut self.app, &ctx);
+        crate::panels::comp_dialogs::canvas_pills(&mut self.app, &ctx);
         crate::dev::compare::show(&mut self.app, &ctx);
         crate::libraries::show(&mut self.app, &ctx);
         crate::plugins::ui::show(&mut self.app, &ctx);

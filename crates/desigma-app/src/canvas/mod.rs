@@ -35,6 +35,7 @@ pub struct Pending {
 }
 
 pub struct MoveState {
+    pub copy_sources: Vec<NodeId>,
     pub tx: Tx,
     pub ids: Vec<NodeId>,
     pub start: DV,
@@ -242,10 +243,76 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: ERect) {
         // the dotted board under the (transparent) page tiles
         crate::board::canvas::background(app, ui, rect);
     }
-    tiles::paint(app, ui, rect);
+    if app.ui.outlines {
+        let p = ui.painter().with_clip_rect(rect);
+        p.rect_filled(rect, 0., tiles::page_background(app));
+        let mut stack = app.doc.get(app.page).map(|n| n.children.clone()).unwrap_or_default();
+        while let Some(id) = stack.pop() {
+            if let Some(n) = app.doc.get(id).filter(|n| n.visible) {
+                if let Some(paths) = desigma_render::vectorops::node_paths(&app.doc, n) {
+                    let tr = app.doc.world_transform(id);
+                    for path in paths {
+                        let screen = |v| app.view.to_screen(rect.min, tr.apply(v));
+                        let mut line = Vec::new();
+                        let flush = |line: &mut Vec<egui::Pos2>| {
+                            if line.len() > 1 {
+                                p.add(egui::Shape::line(std::mem::take(line), egui::Stroke::new(1., egui::Color32::GRAY)));
+                            } else {
+                                line.clear();
+                            }
+                        };
+                        for command in path.cmds {
+                            use desigma_doc::PathCmd;
+                            match command {
+                                PathCmd::MoveTo(v) => {
+                                    flush(&mut line);
+                                    line.push(screen(v));
+                                }
+                                PathCmd::LineTo(v) => line.push(screen(v)),
+                                PathCmd::CubicTo(a, b, c) => {
+                                    if let Some(start) = line.last().copied() {
+                                        let curve = egui::epaint::CubicBezierShape::from_points_stroke(
+                                            [start, screen(a), screen(b), screen(c)],
+                                            false,
+                                            egui::Color32::TRANSPARENT,
+                                            egui::Stroke::NONE,
+                                        );
+                                        line.extend(curve.flatten(Some(0.5)));
+                                    }
+                                }
+                                PathCmd::QuadTo(a, b) => {
+                                    if let Some(start) = line.last().copied() {
+                                        let curve = egui::epaint::QuadraticBezierShape::from_points_stroke(
+                                            [start, screen(a), screen(b)],
+                                            false,
+                                            egui::Color32::TRANSPARENT,
+                                            egui::Stroke::NONE,
+                                        );
+                                        line.extend(curve.flatten(Some(0.5)));
+                                    }
+                                }
+                                PathCmd::Close => {
+                                    if let Some(start) = line.first().copied() {
+                                        line.push(start);
+                                    }
+                                    flush(&mut line);
+                                }
+                            }
+                        }
+                        flush(&mut line);
+                    }
+                } else {
+                    draw::outline(app, &p, rect, id, egui::Color32::GRAY, 1.);
+                }
+                stack.extend_from_slice(&n.children);
+            }
+        }
+    } else {
+        tiles::paint(app, ui, rect);
+    }
     let resp = ui.interact(rect, ui.id().with("canvas"), Sense::click_and_drag());
     // While the colour picker waits for an eyedropper click the canvas must not react.
-    let eyedropping = app.props.picker.as_ref().is_some_and(|p| p.eyedrop);
+    let eyedropping = crate::shell::shortcuts::canvas_pick(app, ui, rect) || app.props.picker.as_ref().is_some_and(|p| p.eyedrop);
     // An old version shown from the version history is read-only.
     let read_only = app.read_only();
     if app.canvas.frame_rename.is_none() && !eyedropping && !read_only && !proto::process(app, ui, rect, &resp) {
@@ -254,7 +321,9 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: ERect) {
     crate::comments::pins::process(app, rect, &resp);
     grids::paint(app, ui, rect);
     draw::overlays(app, ui, rect);
-    crate::collab::draw::overlays(app, ui, rect);
+    if !app.ui.hide_cursors {
+        crate::collab::draw::overlays(app, ui, rect);
+    }
     crate::motion::inspector::paint_overlay(app, ui, rect);
     vector::toolbar(app, ui, rect);
     rulers::overlay(app, ui, rect);

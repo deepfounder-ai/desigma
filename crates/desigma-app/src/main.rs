@@ -189,7 +189,8 @@ mod icon_tests {
     #[test]
     fn embedded_window_icon_decodes() {
         let icon = super::window_icon().expect("icon decodes");
-        assert_eq!((icon.width, icon.height), (256, 256));
-        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        let side = if cfg!(feature = "design-app") { 1024 } else { 256 };
+        assert_eq!((icon.width, icon.height), (side, side));
+        assert_eq!(icon.rgba.len(), (side * side * 4) as usize);
     }
 }

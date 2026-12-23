@@ -355,7 +355,8 @@ pub fn popup_tree(ctx: &egui::Context, id: Id, pos: Pos2, min_w: f32, items: &[M
                     p.text(Pos2::new(rect.right() - theme::MENU_SHORTCUT_PAD, cy), Align2::RIGHT_CENTER, &it.shortcut, font.clone(), c);
                 }
                 if it.separator_after {
-                    hline(&p, rect.left(), rect.right(), row.bottom() + theme::MENU_SEP_MARGIN, theme::BORDER_MENU);
+                    let inset = if id == Id::new("canvas-menu") { theme::MENU_SEP_MARGIN } else { 0. };
+                    hline(&p, rect.left() + inset, rect.right() - inset, row.bottom() + theme::MENU_SEP_MARGIN, theme::BORDER_MENU);
                 }
             }
         });
@@ -430,6 +431,35 @@ pub fn dropdown(ui: &mut Ui, rect: Rect, key: impl crate::widgets::Key, label: &
     if open {
         let items: Vec<MenuItem> = options.iter().map(|o| MenuItem::new(o.clone()).checked(o == label)).collect();
         match popup_menu(ui.ctx(), id.with("menu"), rect.left_bottom() + Vec2::new(0.0, 2.0), rect.width(), &items, Some(rect)) {
+            MenuResult::Picked(i) => {
+                picked = Some(i);
+                ui.data_mut(|d| d.insert_temp(id, false));
+            }
+            MenuResult::Closed => {
+                ui.data_mut(|d| d.insert_temp(id, false));
+            }
+            MenuResult::Open => {}
+        }
+    }
+    picked
+}
+
+/// An icon button that opens a menu of `options`; returns the picked option.
+pub fn dropdown_icon(ui: &mut Ui, rect: Rect, key: impl crate::widgets::Key, icon: Icon, options: &[String]) -> Option<usize> {
+    let items: Vec<MenuItem> = options.iter().map(|o| MenuItem::new(o.clone())).collect();
+    menu_button(ui, rect, key, icon, &items)
+}
+
+/// An icon button that opens a menu of `items` (checks, separators); returns the picked item.
+pub fn menu_button(ui: &mut Ui, rect: Rect, key: impl crate::widgets::Key, icon: Icon, items: &[MenuItem]) -> Option<usize> {
+    let id = ui.id().with(("ddi", key));
+    let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    if crate::widgets::icon_button(ui, rect, id, icon, open, "").clicked() {
+        ui.data_mut(|d| d.insert_temp(id, !open));
+    }
+    let mut picked = None;
+    if open {
+        match popup_menu(ui.ctx(), id.with("menu"), rect.left_bottom() + Vec2::new(-200.0, 2.0), 224.0, items, Some(rect)) {
             MenuResult::Picked(i) => {
                 picked = Some(i);
                 ui.data_mut(|d| d.insert_temp(id, false));

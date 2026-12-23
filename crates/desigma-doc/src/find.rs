@@ -246,6 +246,7 @@ pub fn replace(doc: &Document, matches: &[Match], replacement: &str) -> Command 
     let mut cmds = Vec::new();
     for (id, mut hits) in by_node {
         let Some(orig) = doc.get(id) else { continue };
+        let name_locked = instance_name_locked(doc, id);
         let mut node = orig.clone();
         // Back to front so earlier ranges stay valid.
         hits.sort_by_key(|m| std::cmp::Reverse((m.field == MatchField::Name, m.range.start)));
@@ -265,6 +266,7 @@ pub fn replace(doc: &Document, matches: &[Match], replacement: &str) -> Command 
                     splice_text(t, m.range.clone(), &new);
                     floor_text = m.range.start;
                 }
+                MatchField::Name if name_locked => continue,
                 MatchField::Name => {
                     if m.range.end > floor_name || !valid_range(&node.name, &m.range) {
                         continue;
@@ -276,7 +278,7 @@ pub fn replace(doc: &Document, matches: &[Match], replacement: &str) -> Command 
         }
         // A text layer named after its content keeps following it.
         if let (NodeKind::Text(old), NodeKind::Text(new)) = (&orig.kind, &node.kind) {
-            if orig.name == old.content && node.name == orig.name {
+            if !name_locked && orig.name == old.content && node.name == orig.name {
                 node.name = new.content.clone();
             }
         }

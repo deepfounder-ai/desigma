@@ -136,17 +136,51 @@ pub(crate) fn render_with_transform(doc: &Document, page: NodeId, ts: sk::Transf
 
 /// Draws a single node subtree with its own top-left at (0,0); used for
 /// exports and per-frame diffs.
+/// Children in paint order: auto layout "Canvas stacking: first on top" paints them reversed.
+fn stacking(n: &Node) -> Vec<NodeId> {
+    if n.kind.frame_props().and_then(|f| f.auto_layout).is_some_and(|a| a.reverse_z) {
+        n.children.iter().rev().copied().collect()
+    } else {
+        n.children.clone()
+    }
+}
+
 pub fn render_node(doc: &Document, node: NodeId, scale: f32) -> Option<tiny_skia::Pixmap> {
     let n = &*resolve_node(doc, doc.get(node)?);
-    let w = (n.size.x * scale).ceil().max(1.0) as u32;
-    let h = (n.size.y * scale).ceil().max(1.0) as u32;
+    // A page exports the area its top-level layers cover.
+    let (origin, size) = if matches!(n.kind, NodeKind::Page { .. }) {
+        let mut b: Option<(f32, f32, f32, f32)> = None;
+        for c in n.children.iter().filter_map(|c| doc.get(*c)).filter(|c| c.visible) {
+            let ts = c.transform;
+            let pts =
+                [(0.0, 0.0), (c.size.x, 0.0), (0.0, c.size.y), (c.size.x, c.size.y)].map(|(x, y)| (ts.a * x + ts.c * y + ts.tx, ts.b * x + ts.d * y + ts.ty));
+            for (x, y) in pts {
+                b = Some(match b {
+                    None => (x, y, x, y),
+                    Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+                });
+            }
+        }
+        let (x0, y0, x1, y1) = b.unwrap_or((0.0, 0.0, 1.0, 1.0));
+        ((x0, y0), (x1 - x0, y1 - y0))
+    } else {
+        ((0.0, 0.0), (n.size.x, n.size.y))
+    };
+    let w = (size.0 * scale).ceil().max(1.0) as u32;
+    let h = (size.1 * scale).ceil().max(1.0) as u32;
     let mut pm = tiny_skia::Pixmap::new(w, h)?;
     let r = Renderer { doc, env: PaintEnv { doc }, cull: None };
-    let ts = sk::Transform::from_scale(scale, scale);
+    let ts = sk::Transform::from_scale(scale, scale).pre_translate(-origin.0, -origin.1);
     effects::set_grid_origin(&ts);
     if let NodeKind::Page { background } = &n.kind {
-        pm.fill(paint::sk_color(background, 1.0));
+        if !n.fill_hidden_in_export {
+            pm.fill(paint::sk_color(background, 1.0));
+        }
         r.draw_children(&n.children, ts, &mut pm, None, None);
+    } else if n.fill_hidden_in_export && !n.fills.is_empty() {
+        let mut bare = n.clone();
+        bare.fills.clear();
+        r.draw_node(&bare, ts, &mut pm, None, None);
     } else {
         r.draw_node(n, ts, &mut pm, None, None);
     }
@@ -476,9 +510,9 @@ impl Renderer<'_> {
                 if let Some(c) = clip {
                     mask_mul(&mut m, c);
                 }
-                self.draw_children(&n.children, ts, target, Some(&m), back);
+                self.draw_children(&stacking(n), ts, target, Some(&m), back);
             } else {
-                self.draw_children(&n.children, ts, target, clip, back);
+                self.draw_children(&stacking(n), ts, target, clip, back);
             }
         }
     }
